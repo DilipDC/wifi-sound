@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="360" viewBox="0 0 1200 360" role="img" aria-labelledby="title desc">
+<title id="title">WiFi Sound</title><desc id="desc">Animated audio waves connect a Windows PC to a phone over Wi-Fi.</desc>
+<defs>
+ <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#101827"/><stop offset="1" stop-color="#172e50"/></linearGradient>
+ <linearGradient id="blue" x1="0" y1="0" x2="1" y2="0"><stop stop-color="#58a6ff"/><stop offset="1" stop-color="#8b7bff"/></linearGradient>
+ <filter id="glow"><feGaussianBlur stdDeviation="5" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+</defs>
+<rect width="1200" height="360" rx="28" fill="url(#bg)"/>
+<circle cx="1040" cy="45" r="140" fill="#2d5c9b" opacity=".12"/><circle cx="130" cy="330" r="170" fill="#6854bf" opacity=".12"/>
+<g fill="none" stroke="url(#blue)" stroke-width="5" stroke-linecap="round" filter="url(#glow)">
+ <path d="M500 180 Q600 80 700 180 Q600 280 500 180" opacity=".9"/>
+ <path d="M530 180 Q600 115 670 180 Q600 245 530 180" opacity=".75"/>
+ <path d="M560 180 Q600 145 640 180 Q600 215 560 180" opacity=".6"/>
+ <path d="M460 180 Q600 45 740 180" stroke-dasharray="8 14"><animate attributeName="stroke-dashoffset" from="0" to="-88" dur="2s" repeatCount="indefinite"/></path>
+</g>
+<g transform="translate(170 105)" stroke="#dceaff" stroke-width="7" fill="none"><rect x="0" y="0" width="150" height="112" rx="12"/><path d="M-15 128h180M50 112v16m50-16v16"/></g>
+<g transform="translate(880 76)" stroke="#dceaff" stroke-width="7" fill="none"><rect x="0" y="0" width="88" height="174" rx="16"/><path d="M31 14h26M37 151h14"/></g>
+<g fill="#fff" font-family="Segoe UI,Arial,sans-serif"><text x="600" y="70" text-anchor="middle" font-size="44" font-weight="700">WiFi Sound</text><text x="600" y="310" text-anchor="middle" font-size="20" fill="#b8c9e6">PC audio • Android browser • Your local Wi-Fi</text></g>
+<circle cx="600" cy="180" r="7" fill="#fff"><animate attributeName="r" values="5;11;5" dur="1.4s" repeatCount="indefinite"/></circle>
+</svg>
