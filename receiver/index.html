@@ -9,7 +9,7 @@
 :root{color-scheme:dark;font-family:system-ui,-apple-system,Segoe UI,sans-serif}
 *{box-sizing:border-box}
 body{margin:0;min-height:100vh;display:grid;place-items:center;background:radial-gradient(circle at 50% 0,#23395d,#101522 58%);color:#f5f7fb;padding:22px}
-.card{width:min(100%,430px);padding:28px;border:1px solid #34435d;border-radius:26px;background:#182235eF;box-shadow:0 22px 70px #0007}
+.card{width:min(100%,430px);padding:28px;border:1px solid #34435d;border-radius:26px;background:#182235ef;box-shadow:0 22px 70px #0007}
 .logo{width:58px;height:58px;display:grid;place-items:center;border-radius:18px;background:#2868e8;font-size:28px}
 h1{font-size:28px;margin:20px 0 5px}
 .sub{color:#aab8cf;margin:0 0 26px}
@@ -27,12 +27,12 @@ input{width:100%;accent-color:#5790ff;margin:15px 0}
 <main class="card">
   <div class="logo">♫</div>
   <h1>WiFi Sound</h1>
-  <p class="sub">Your PC audio. On your phone.</p>
+  <p class="sub">Your PC audio and microphone. On your phone.</p>
   <div class="status"><span class="dot" id="dot"></span><span id="status">Not connected</span></div>
   <button id="connect">Connect &amp; play</button>
   <div class="label"><span>Phone volume</span><strong id="volumeValue">80%</strong></div>
   <input id="volume" type="range" min="0" max="100" value="80" aria-label="Phone volume">
-  <p class="note">Both devices must be on the same private Wi-Fi network. Keep this tab open while listening. Audio is streamed locally from your PC.</p>
+  <p class="note">The PC owner chooses whether to share system audio, microphone audio, or both. Both devices must be on the same trusted private Wi-Fi. Keep this tab open while listening.</p>
 </main>
 <script>
 let ws=null,ctx=null,nextStart=0,gain=null;
@@ -40,19 +40,21 @@ const statusEl=document.getElementById('status');
 const dot=document.getElementById('dot');
 const button=document.getElementById('connect');
 const slider=document.getElementById('volume');
+const pairingToken=new URLSearchParams(location.search).get('token');
 function setStatus(text,connected=false){statusEl.textContent=text;dot.classList.toggle('on',connected)}
 slider.addEventListener('input',()=>{document.getElementById('volumeValue').textContent=slider.value+'%';if(gain)gain.gain.value=Number(slider.value)/100});
 button.addEventListener('click',async()=>{
   if(ws&&ws.readyState===WebSocket.OPEN){ws.close();return}
+  if(!pairingToken){setStatus('Missing pairing code. Scan the QR from the PC app.');return}
   try{
     ctx=new (window.AudioContext||window.webkitAudioContext)({sampleRate:48000});
     await ctx.resume();
     gain=ctx.createGain();gain.gain.value=Number(slider.value)/100;gain.connect(ctx.destination);
-    ws=new WebSocket('ws://'+location.host+'/ws');ws.binaryType='arraybuffer';
+    ws=new WebSocket('ws://'+location.host+'/ws?token='+encodeURIComponent(pairingToken));ws.binaryType='arraybuffer';
     button.disabled=true;setStatus('Connecting…');
-    ws.onopen=()=>{setStatus('Connected · receiving PC audio',true);button.textContent='Disconnect';button.disabled=false;nextStart=ctx.currentTime+0.08};
+    ws.onopen=()=>{setStatus('Connected · receiving audio',true);button.textContent='Disconnect';button.disabled=false;nextStart=ctx.currentTime+0.08};
     ws.onclose=()=>{setStatus('Disconnected');button.textContent='Connect & play';button.disabled=false;nextStart=0};
-    ws.onerror=()=>{setStatus('Connection error');button.disabled=false};
+    ws.onerror=()=>{setStatus('Connection error. Check that the PC app is running.');button.disabled=false};
     ws.onmessage=(event)=>{
       if(!(event.data instanceof ArrayBuffer)||!ctx||!gain)return;
       const samples=new Float32Array(event.data);
