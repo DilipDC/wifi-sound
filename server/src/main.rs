@@ -13,6 +13,7 @@ use futures_util::StreamExt;
 use qrcode::{Color as QrColor, QrCode};
 use serde::Deserialize;
 use std::{
+    collections::{HashMap, HashSet},
     net::SocketAddr,
     sync::{
         atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering},
@@ -45,6 +46,33 @@ enum CaptureSource {
     System,
     Microphone,
     Both,
+}
+
+fn usable_microphones(all_devices: Vec<DeviceInfo>) -> Vec<DeviceInfo> {
+    let mut microphones: Vec<DeviceInfo> = all_devices
+        .into_iter()
+        .filter(|device| {
+            device.source_kind == SourceKind::Mic
+                && !device.is_loopback
+                && device.format_available
+                && !device.id.trim().is_empty()
+        })
+        .collect();
+
+    let mut id_counts = HashMap::<String, usize>::new();
+    for device in &microphones {
+        *id_counts.entry(device.id.clone()).or_insert(0) += 1;
+    }
+
+    // CPAL uses the device name as its ID. A duplicate name cannot be selected
+    // reliably; keep only the default one (which is opened through the OS default path).
+    microphones.sort_by_key(|device| !device.is_default);
+    let mut seen = HashSet::<String>::new();
+    microphones.retain(|device| {
+        let unique = id_counts.get(&device.id).copied() == Some(1);
+        (unique || device.is_default) && seen.insert(device.id.clone())
+    });
+    microphones
 }
 
 struct WifiSoundApp {
@@ -80,10 +108,7 @@ impl WifiSoundApp {
 
         let (mic_devices, mic_device_id, mic_devices_error) = match devices() {
             Ok(all_devices) => {
-                let microphones: Vec<DeviceInfo> = all_devices
-                    .into_iter()
-                    .filter(|device| device.source_kind == SourceKind::Mic && !device.is_loopback)
-                    .collect();
+                let microphones = usable_microphones(all_devices);
                 let selected = microphones
                     .iter()
                     .find(|device| device.is_default)
@@ -121,10 +146,7 @@ impl WifiSoundApp {
         let previous = self.mic_device_id.clone();
         match devices() {
             Ok(all_devices) => {
-                self.mic_devices = all_devices
-                    .into_iter()
-                    .filter(|device| device.source_kind == SourceKind::Mic && !device.is_loopback)
-                    .collect();
+                self.mic_devices = usable_microphones(all_devices);
                 self.mic_device_id = previous
                     .filter(|id| self.mic_devices.iter().any(|device| &device.id == id))
                     .or_else(|| self.mic_devices.iter()
@@ -228,7 +250,15 @@ impl WifiSoundApp {
         let capture_stop = stop.clone();
         let capture_sender = audio_tx;
         let error_tx = self.error_tx.clone();
-        let mic_device_id = self.mic_device_id.clone();
+        // The default device is selected in the UI like any other microphone, but
+        // is opened through CPAL's native default-input path. This avoids ambiguous
+        // name-based IDs on Windows and never adds a separate "Default microphone" option.
+        let mic_device_id = self.mic_device_id.as_ref().and_then(|selected_id| {
+            self.mic_devices
+                .iter()
+                .find(|device| &device.id == selected_id && !device.is_default)
+                .map(|device| device.id.clone())
+        });
         let chunks_counter = self.audio_chunks.clone();
         let peak_bits = self.audio_peak_bits.clone();
         let capture_failed = self.capture_failed.clone();
