@@ -1,39 +1,54 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod audio_output;
+mod local_tls;
+
 use axum::{
     extract::{ws::{Message, WebSocket, WebSocketUpgrade}, Query, State},
-    http::StatusCode,
+    http::{header, StatusCode},
     response::{Html, IntoResponse},
     routing::get,
     Router,
 };
 use eframe::egui;
-use flexaudio::{devices, open, DeviceInfo, Event, OutputFormat, SourceKind, StreamConfig};
+use flexaudio::{open, Event, OutputFormat, SourceKind, StreamConfig};
 use futures_util::StreamExt;
 use qrcode::{Color as QrColor, QrCode};
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use std::{
-    collections::{HashMap, HashSet},
-    net::SocketAddr,
+    net::{IpAddr, SocketAddr},
     sync::{
         atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering},
-        mpsc::{self, Receiver, Sender},
+        mpsc::{self, Receiver, Sender, SyncSender},
         Arc,
     },
-    thread,
+    thread::{self, JoinHandle},
     time::Duration,
 };
-use tokio::sync::{broadcast, oneshot};
+use tokio::sync::broadcast;
 
-const APP_VERSION: &str = "5.0";
+const APP_VERSION: &str = "6.0";
 const PORT: u16 = 8765;
+const TLS_PORT: u16 = 8766;
 const RECEIVER_HTML: &str = include_str!("../../receiver/index.html");
 
 #[derive(Clone)]
 struct ServerState {
     audio: broadcast::Sender<Vec<u8>>,
     clients: Arc<AtomicUsize>,
+    phone_mic_clients: Arc<AtomicUsize>,
+    phone_mic_packets: Arc<AtomicU64>,
+    phone_mic_peak_bits: Arc<AtomicU32>,
+    phone_mic_audio: SyncSender<Vec<f32>>,
+    phone_mic_ready: Arc<AtomicBool>,
     token: Arc<String>,
+}
+
+#[derive(Clone)]
+struct BootstrapState {
+    ca_pem: Arc<Vec<u8>>,
+    ca_fingerprint: Arc<String>,
 }
 
 #[derive(Deserialize)]
@@ -44,57 +59,64 @@ struct PairQuery {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CaptureSource {
     System,
-    Microphone,
+    PhoneMicrophone,
     Both,
-}
-
-fn usable_microphones(all_devices: Vec<DeviceInfo>) -> Vec<DeviceInfo> {
-    let mut microphones: Vec<DeviceInfo> = all_devices
-        .into_iter()
-        .filter(|device| {
-            device.source_kind == SourceKind::Mic
-                && !device.is_loopback
-                && device.format_available
-                && !device.id.trim().is_empty()
-        })
-        .collect();
-
-    let mut id_counts = HashMap::<String, usize>::new();
-    for device in &microphones {
-        *id_counts.entry(device.id.clone()).or_insert(0) += 1;
-    }
-
-    // CPAL uses the device name as its ID. A duplicate name cannot be selected
-    // reliably; keep only the default one (which is opened through the OS default path).
-    microphones.sort_by_key(|device| !device.is_default);
-    let mut seen = HashSet::<String>::new();
-    microphones.retain(|device| {
-        let unique = id_counts.get(&device.id).copied() == Some(1);
-        (unique || device.is_default) && seen.insert(device.id.clone())
-    });
-    microphones
 }
 
 struct WifiSoundApp {
     runtime: tokio::runtime::Runtime,
     running: bool,
     source: CaptureSource,
-    mic_devices: Vec<DeviceInfo>,
-    mic_device_id: Option<String>,
-    mic_devices_error: Option<String>,
+    playback_devices: Vec<audio_output::PlaybackDevice>,
+    playback_device_name: Option<String>,
+    playback_devices_error: Option<String>,
     phone_url: String,
+    ca_url: String,
+    ca_fingerprint: String,
     qr_texture: Option<egui::TextureHandle>,
+    ca_qr_texture: Option<egui::TextureHandle>,
     clients: Arc<AtomicUsize>,
     audio_chunks: Arc<AtomicU64>,
     audio_peak_bits: Arc<AtomicU32>,
+    phone_mic_clients: Arc<AtomicUsize>,
+    phone_mic_packets: Arc<AtomicU64>,
+    phone_mic_peak_bits: Arc<AtomicU32>,
+    phone_mic_ready: Arc<AtomicBool>,
     capture_failed: Arc<AtomicBool>,
     show_qr: bool,
     last_clients: usize,
-    shutdown: Option<oneshot::Sender<()>>,
+    shutdown: Option<broadcast::Sender<()>>,
     capture_stop: Option<Arc<AtomicBool>>,
+    phone_mic_stop: Option<Arc<AtomicBool>>,
+    phone_mic_thread: Option<JoinHandle<()>>,
     errors: Receiver<String>,
     error_tx: Sender<String>,
     status: String,
+}
+
+fn qr_texture(ctx: &egui::Context, url: &str, name: &str) -> Result<egui::TextureHandle, String> {
+    let code = QrCode::new(url.as_bytes())
+        .map_err(|error| format!("Could not create QR code: {error}"))?;
+    let side = code.width() + 8;
+    let mut pixels = vec![egui::Color32::WHITE; side * side];
+    for y in 0..code.width() {
+        for x in 0..code.width() {
+            if code[(x, y)] == QrColor::Dark {
+                pixels[(y + 4) * side + (x + 4)] = egui::Color32::BLACK;
+            }
+        }
+    }
+    let rgba: Vec<u8> = pixels.iter().flat_map(|pixel| pixel.to_array()).collect();
+    let image = egui::ColorImage::from_rgba_unmultiplied([side, side], &rgba);
+    Ok(ctx.load_texture(name.to_string(), image, egui::TextureOptions::NEAREST))
+}
+
+fn certificate_fingerprint(pem: &str) -> String {
+    Sha256::digest(pem.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02X}"))
+        .collect::<Vec<_>>()
+        .join(":")
 }
 
 impl WifiSoundApp {
