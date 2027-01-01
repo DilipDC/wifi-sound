@@ -784,13 +784,13 @@ impl Drop for WifiSoundApp {
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("WiFi Sound V5")
-            .with_inner_size([500.0, 430.0])
-            .with_min_inner_size([420.0, 360.0]),
+            .with_title("WiFi Sound V6")
+            .with_inner_size([620.0, 600.0])
+            .with_min_inner_size([520.0, 500.0]),
         ..Default::default()
     };
     eframe::run_native(
-        "WiFi Sound V5",
+        "WiFi Sound V6",
         options,
         Box::new(|cc| Ok(Box::new(WifiSoundApp::new(cc)))),
     )
@@ -798,6 +798,44 @@ fn main() -> eframe::Result<()> {
 
 async fn receiver_page() -> Html<&'static str> {
     Html(RECEIVER_HTML)
+}
+
+async fn bootstrap_page(State(state): State<BootstrapState>) -> Html<String> {
+    Html(format!(
+        r#"<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>WiFi Sound certificate setup</title>
+<style>
+body{{font-family:system-ui,sans-serif;background:#101827;color:#eef4ff;margin:0;padding:24px;line-height:1.5}}
+main{{max-width:620px;margin:30px auto;background:#1b2942;padding:24px;border-radius:18px}}
+a{{color:#8cbaff}}code{{word-break:break-all;color:#9fddb9}}li{{margin:12px 0}}
+</style>
+<main>
+<h1>WiFi Sound — first-time phone setup</h1>
+<p>To use your phone microphone, Android needs to trust the local HTTPS certificate used by this PC.</p>
+<p><a href="/ca.crt" download="wifi-sound-ca.crt">Download WiFi Sound CA certificate</a></p>
+<h2>Verify this fingerprint on the PC window before installing</h2>
+<code>{}</code>
+<ol>
+<li>Download the certificate above.</li>
+<li>Open Android Settings and search for <b>Install a certificate</b> or <b>CA certificate</b>.</li>
+<li>Choose the downloaded WiFi Sound certificate and confirm installation. Android menu names vary by version.</li>
+<li>Return to the PC app and scan the separate <b>Open WiFi Sound</b> QR code.</li>
+</ol>
+<p>Only install this certificate when its SHA-256 fingerprint matches the one displayed in the WiFi Sound desktop app. Use a trusted private Wi-Fi network.</p>
+</main></html>"#,
+        state.ca_fingerprint
+    ))
+}
+
+async fn ca_certificate(State(state): State<BootstrapState>) -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE, "application/x-x509-ca-cert"),
+            (header::CONTENT_DISPOSITION, "attachment; filename=\"wifi-sound-ca.crt\""),
+        ],
+        state.ca_pem.as_ref().clone(),
+    )
 }
 
 async fn websocket_handler(
@@ -838,4 +876,67 @@ async fn handle_socket(mut socket: WebSocket, state: ServerState) {
         }
     }
     state.clients.fetch_sub(1, Ordering::Relaxed);
+}
+
+async fn phone_mic_websocket_handler(
+    ws: WebSocketUpgrade,
+    Query(query): Query<PairQuery>,
+    State(state): State<ServerState>,
+) -> impl IntoResponse {
+    if query.token != *state.token {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    ws.on_upgrade(move |socket| handle_phone_mic_socket(socket, state))
+        .into_response()
+}
+
+async fn handle_phone_mic_socket(mut socket: WebSocket, state: ServerState) {
+    if !state.phone_mic_ready.load(Ordering::Relaxed) {
+        let _ = socket.send(Message::Text(
+            "MIC_ERROR: Select a Windows playback device in WiFi Sound and start the Phone mic or Both mode. For PC programs, use CABLE Input.".into()
+        )).await;
+        let _ = socket.send(Message::Close(None)).await;
+        return;
+    }
+
+    state.phone_mic_clients.fetch_add(1, Ordering::Relaxed);
+    if socket.send(Message::Text("MIC_READY".into())).await.is_err() {
+        state.phone_mic_clients.fetch_sub(1, Ordering::Relaxed);
+        return;
+    }
+
+    loop {
+        match socket.next().await {
+            Some(Ok(Message::Binary(bytes))) => {
+                let raw = bytes.as_ref();
+                if raw.is_empty() || raw.len() % 4 != 0 || raw.len() > 256 * 1024 {
+                    continue;
+                }
+                let samples: Vec<f32> = raw.chunks_exact(4).map(|chunk| {
+                    let value = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                    if value.is_finite() { value.clamp(-1.0, 1.0) } else { 0.0 }
+                }).collect();
+                if samples.is_empty() {
+                    continue;
+                }
+                let peak = samples.iter().fold(0.0f32, |current, sample| current.max(sample.abs()));
+                state.phone_mic_peak_bits.store(peak.to_bits(), Ordering::Relaxed);
+                state.phone_mic_packets.fetch_add(1, Ordering::Relaxed);
+
+                // A full bounded queue drops the newest frame rather than allowing
+                // latency to grow without limit on the audio callback.
+                match state.phone_mic_audio.try_send(samples) {
+                    Ok(()) => {}
+                    Err(std::sync::mpsc::TrySendError::Full(_)) => {}
+                    Err(std::sync::mpsc::TrySendError::Disconnected(_)) => break,
+                }
+            }
+            Some(Ok(Message::Ping(data))) => {
+                if socket.send(Message::Pong(data)).await.is_err() { break; }
+            }
+            Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+            _ => {}
+        }
+    }
+    state.phone_mic_clients.fetch_sub(1, Ordering::Relaxed);
 }
