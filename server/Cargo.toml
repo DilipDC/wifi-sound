@@ -1,0 +1,20 @@
+[package]
+name = "wifi-sound"
+version = "0.1.0"
+edition = "2024"
+description = "Stream Windows system audio to a phone browser over local Wi-Fi"
+license = "MIT"
+
+[dependencies]
+axum = { version = "0.8", features = ["ws"] }
+flexaudio = "0.8.2"
+futures-util = "0.3"
+local-ip-address = "0.6"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "sync", "time"] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
