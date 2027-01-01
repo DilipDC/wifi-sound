@@ -600,8 +600,13 @@ impl eframe::App for WifiSoundApp {
             self.show_qr = true;
         }
         self.last_clients = connected;
+
         let chunks = self.audio_chunks.load(Ordering::Relaxed);
         let peak = f32::from_bits(self.audio_peak_bits.load(Ordering::Relaxed)).clamp(0.0, 1.0);
+        let mic_clients = self.phone_mic_clients.load(Ordering::Relaxed);
+        let mic_packets = self.phone_mic_packets.load(Ordering::Relaxed);
+        let mic_peak = f32::from_bits(self.phone_mic_peak_bits.load(Ordering::Relaxed)).clamp(0.0, 1.0);
+        let mic_ready = self.phone_mic_ready.load(Ordering::Relaxed);
 
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.horizontal(|ui| {
@@ -619,55 +624,60 @@ impl eframe::App for WifiSoundApp {
                     ui.label(egui::RichText::new(label).strong().color(color));
                 });
             });
-            ui.label("Send your PC sound to your phone over the same Wi-Fi.");
+            ui.label("Use your phone as the PC microphone and speaker.");
             ui.add_space(6.0);
 
             egui::Frame::group(ui.style()).show(ui, |ui| {
-                ui.heading("01  Audio sources");
+                ui.heading("01  Audio directions");
                 ui.add_space(4.0);
                 ui.add_enabled_ui(!self.running, |ui| {
                     ui.horizontal_wrapped(|ui| {
-                        ui.radio_value(&mut self.source, CaptureSource::System, "PC audio");
-                        ui.radio_value(&mut self.source, CaptureSource::Microphone, "Microphone");
-                        ui.radio_value(&mut self.source, CaptureSource::Both, "Both");
+                        ui.radio_value(&mut self.source, CaptureSource::System, "PC sound → phone");
+                        ui.radio_value(&mut self.source, CaptureSource::PhoneMicrophone, "Phone mic → PC");
+                        ui.radio_value(&mut self.source, CaptureSource::Both, "Both directions");
                     });
                 });
-                if matches!(self.source, CaptureSource::Microphone | CaptureSource::Both) {
+
+                if matches!(self.source, CaptureSource::PhoneMicrophone | CaptureSource::Both) {
+                    ui.add_space(5.0);
                     ui.horizontal(|ui| {
-                        ui.label("Microphone input");
-                        let selected_name = self.mic_device_id.as_ref()
-                            .and_then(|id| self.mic_devices.iter().find(|device| &device.id == id))
-                            .map(|device| if device.name.is_empty() { "Microphone device".to_string() } else { device.name.clone() })
-                            .unwrap_or_else(|| "No microphone found".to_string());
-                        egui::ComboBox::from_id_salt("wifi-sound-microphone")
-                            .selected_text(selected_name)
+                        ui.label("Windows playback destination");
+                        let selected = self.playback_device_name.as_deref().unwrap_or("No output device");
+                        egui::ComboBox::from_id_salt("wifi-sound-phone-mic-output")
+                            .selected_text(selected)
                             .show_ui(ui, |ui| {
-                                for device in &self.mic_devices {
+                                for device in &self.playback_devices {
                                     let label = if device.is_default {
                                         format!("{} (default)", device.name)
                                     } else {
                                         device.name.clone()
                                     };
-                                    ui.selectable_value(&mut self.mic_device_id, Some(device.id.clone()), label);
+                                    ui.selectable_value(
+                                        &mut self.playback_device_name,
+                                        Some(device.name.clone()),
+                                        label,
+                                    );
                                 }
                             });
-                        if ui.small_button("↻").on_hover_text("Refresh microphone list").clicked() {
-                            self.refresh_microphones();
+                        if ui.small_button("↻").on_hover_text("Refresh Windows playback devices").clicked() {
+                            self.refresh_playback_devices();
                         }
                     });
-                    if self.mic_devices.is_empty() {
-                        ui.label(egui::RichText::new("No input devices detected. Connect a microphone and press refresh.")
+
+                    if let Some(error) = &self.playback_devices_error {
+                        ui.label(egui::RichText::new(format!("Playback device list: {error}"))
                             .small().color(egui::Color32::YELLOW));
                     }
-                    if let Some(error) = &self.mic_devices_error {
-                        ui.label(egui::RichText::new(format!("Microphone list unavailable: {error}"))
+                    let cable_found = self.playback_devices.iter()
+                        .any(|device| device.name.contains("CABLE Input"));
+                    if !cable_found {
+                        ui.label(egui::RichText::new("No CABLE Input found. Install a virtual audio cable to expose the phone mic to Windows programs.")
                             .small().color(egui::Color32::YELLOW));
+                        ui.hyperlink_to("VB-CABLE official site", "https://vb-audio.com/Cable/");
+                    } else {
+                        ui.label(egui::RichText::new("Select CABLE Input here. In PC apps, choose CABLE Output as the microphone.")
+                            .small().color(egui::Color32::GRAY));
                     }
-                    ui.label(egui::RichText::new("Windows: allow desktop apps to access your microphone in Privacy settings.")
-                        .small().color(egui::Color32::GRAY));
-                } else {
-                    ui.label(egui::RichText::new("Choose PC audio, microphone, or both.")
-                        .small().color(egui::Color32::GRAY));
                 }
             });
 
@@ -684,44 +694,43 @@ impl eframe::App for WifiSoundApp {
             });
 
             if self.running {
-                ui.add_space(10.0);
+                ui.add_space(8.0);
                 egui::Frame::group(ui.style()).show(ui, |ui| {
-                    ui.heading("02  Live connection");
-                    ui.horizontal(|ui| {
-                        ui.vertical(|ui| {
-                            ui.label("CONNECTED PHONES");
-                            ui.heading(egui::RichText::new(connected.to_string())
-                                .size(30.0)
-                                .color(if connected > 0 { egui::Color32::from_rgb(65, 210, 145) } else { egui::Color32::WHITE }));
-                        });
+                    ui.heading("02  Live audio");
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(format!("Phone pages: {connected}"));
                         ui.separator();
-                        ui.vertical(|ui| {
-                            ui.label("AUDIO PACKETS");
-                            ui.heading(egui::RichText::new(chunks.to_string()).size(25.0));
-                        });
+                        ui.label(format!("Phone mic streams: {mic_clients}"));
+                        ui.separator();
+                        ui.label(format!("PC audio packets: {chunks}"));
+                        ui.separator();
+                        ui.label(format!("Phone mic packets: {mic_packets}"));
                     });
-                    ui.add_space(4.0);
-                    ui.add(egui::ProgressBar::new(peak).desired_width(320.0)
-                        .text(format!("Input level  {:.0}%", peak * 100.0)));
-                    if chunks == 0 {
-                        ui.label(egui::RichText::new("Waiting for the audio device…").small().color(egui::Color32::GRAY));
-                    } else if peak < 0.002 {
-                        ui.label(egui::RichText::new("Capture is active. Play audio on the PC to see the meter move.")
-                            .small().color(egui::Color32::GRAY));
-                    } else {
-                        ui.label(egui::RichText::new("Audio signal detected.")
-                            .small().color(egui::Color32::from_rgb(65, 210, 145)));
+                    if matches!(self.source, CaptureSource::System | CaptureSource::Both) {
+                        ui.add(egui::ProgressBar::new(peak).desired_width(320.0)
+                            .text(format!("PC audio level  {:.0}%", peak * 100.0)));
+                    }
+                    if matches!(self.source, CaptureSource::PhoneMicrophone | CaptureSource::Both) {
+                        ui.add(egui::ProgressBar::new(mic_peak).desired_width(320.0)
+                            .text(format!("Phone microphone level  {:.0}%", mic_peak * 100.0)));
+                        ui.label(if mic_ready {
+                            egui::RichText::new("Windows audio output is ready for the phone microphone.")
+                                .small().color(egui::Color32::from_rgb(65, 210, 145))
+                        } else {
+                            egui::RichText::new("Phone microphone output is not ready. Choose CABLE Input and restart.")
+                                .small().color(egui::Color32::YELLOW)
+                        });
                     }
                 });
 
-                ui.add_space(10.0);
+                ui.add_space(8.0);
                 egui::Frame::group(ui.style()).show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.strong("Phone connection");
+                        ui.strong("Phone pairing");
                         ui.separator();
                         ui.label(format!("{connected} connected"));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let label = if self.show_qr { "Hide QR" } else { "Pair another phone" };
+                            let label = if self.show_qr { "Hide QR" } else { "Show pairing QR" };
                             if ui.button(label).clicked() {
                                 self.show_qr = !self.show_qr;
                             }
@@ -730,16 +739,29 @@ impl eframe::App for WifiSoundApp {
                     if self.show_qr {
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
+                            if let Some(texture) = &self.ca_qr_texture {
+                                ui.vertical(|ui| {
+                                    ui.image((texture.id(), egui::vec2(96.0, 96.0)));
+                                    ui.label(egui::RichText::new("1. Install CA").small().strong());
+                                });
+                            }
                             if let Some(texture) = &self.qr_texture {
-                                ui.image((texture.id(), egui::vec2(112.0, 112.0)));
+                                ui.vertical(|ui| {
+                                    ui.image((texture.id(), egui::vec2(96.0, 96.0)));
+                                    ui.label(egui::RichText::new("2. Open WiFi Sound").small().strong());
+                                });
                             }
                             ui.vertical(|ui| {
-                                ui.label("Scan with your phone camera.");
-                                ui.label("Use the same private Wi-Fi.");
-                                ui.label("Tap Enable sound on your phone.");
-                                ui.add_space(4.0);
-                                ui.hyperlink_to("Open receiver link", &self.phone_url);
+                                ui.label("First-time setup on Android:");
+                                ui.label("Scan the certificate QR, install the CA certificate, then scan the receiver QR.");
+                                ui.label("On the phone page, tap Enable sound and Start phone microphone.");
+                                ui.add_space(3.0);
+                                ui.hyperlink_to("Open secure receiver", &self.phone_url);
+                                ui.hyperlink_to("Download phone certificate", &self.ca_url);
                             });
+                        });
+                        ui.collapsing("Certificate fingerprint — compare before installing", |ui| {
+                            ui.label(egui::RichText::new(&self.ca_fingerprint).monospace().small());
                         });
                     }
                 });
@@ -747,7 +769,7 @@ impl eframe::App for WifiSoundApp {
 
             ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
                 ui.separator();
-                ui.small("WiFi Sound V5 • Audio stays on your local network • Use a trusted private Wi-Fi network.");
+                ui.small("WiFi Sound V6 • Local Wi-Fi only • Do not port-forward either audio port.");
             });
         });
     }
