@@ -165,12 +165,17 @@ impl WifiSoundApp {
         if self.running {
             return;
         }
-        let include_system = matches!(self.source, CaptureSource::System | CaptureSource::Both);
-        let include_mic = matches!(self.source, CaptureSource::Microphone | CaptureSource::Both);
-        if include_mic && self.mic_device_id.is_none() {
-            self.status = "No microphone found. Connect a microphone and refresh the device list.".into();
-            return;
-        }
+        let microphone_missing = self.mic_device_id.is_none();
+        let waiting_for_mic = self.source == CaptureSource::Microphone && microphone_missing;
+        let fallback_to_system = self.source == CaptureSource::Both && microphone_missing;
+
+        // Both means "use both when available". If no microphone exists, keep
+        // system audio alive so the QR and PC audio still work.
+        let (include_system, include_mic) = match self.source {
+            CaptureSource::System => (true, false),
+            CaptureSource::Microphone => (false, !microphone_missing),
+            CaptureSource::Both => (true, !microphone_missing),
+        };
 
         let ip = match local_ip_address::local_ip() {
             Ok(ip) => ip.to_string(),
@@ -270,7 +275,15 @@ impl WifiSoundApp {
                     (true, true) => SourceKind::Mix,
                     (true, false) => SourceKind::SystemLoopback,
                     (false, true) => SourceKind::Mic,
-                    (false, false) => return,
+                    (false, false) => {
+                        let _ = error_tx.send(
+                            "QR ready, but no microphone was detected. Connect a microphone, stop, refresh the device list, and start again.".into()
+                        );
+                        while !capture_stop.load(Ordering::Relaxed) {
+                            thread::sleep(Duration::from_millis(50));
+                        }
+                        return;
+                    }
                 };
                 let mut config = StreamConfig {
                     kind,
@@ -296,7 +309,14 @@ impl WifiSoundApp {
                     let _ = error_tx.send(format!("FATAL: Audio capture could not start: {error}"));
                     return;
                 }
-                let _ = error_tx.send("Audio capture is running. Play a sound to test the level.".into());
+                let startup_message = if fallback_to_system {
+                    "No microphone detected. Streaming PC audio only; connect a microphone and restart to use Both."
+                } else if waiting_for_mic {
+                    "QR ready. No microphone detected; connect one, stop, refresh, and start again."
+                } else {
+                    "Audio capture is running. Play a sound to test the level."
+                };
+                let _ = error_tx.send(startup_message.into());
 
                 while !capture_stop.load(Ordering::Relaxed) {
                     let mut received_chunk = false;
