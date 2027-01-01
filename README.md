@@ -1,60 +1,82 @@
 # WiFi Sound
 
-Stream all Windows PC audio to an Android phone's browser over your private Wi-Fi network. No Android app and no internet connection are required after both devices join the same LAN.
+<p align="center">
+  <img src="assets/wifi-sound-banner.svg" alt="Animated WiFi Sound banner" width="100%">
+</p>
 
-**Status: early alpha.** The first build is a small native Rust server with Windows system-loopback capture and a browser receiver. Please report device-specific problems through GitHub Issues.
+<p align="center">
+  <strong>Stream Windows PC audio to your Android phone over your own Wi-Fi.</strong><br>
+  No Android APK. No cloud audio upload. Just your local network.
+</p>
 
-## Features
+<p align="center">
+  <a href="https://github.com/DilipDC/wifi-sound/actions/runs/53136619338"><strong>⬇ Download Windows x64 build</strong></a>
+  ·
+  <a href="https://github.com/DilipDC/wifi-sound/issues">Report a problem</a>
+</p>
 
-- Captures the default Windows playback mix using system loopback.
-- Streams 48 kHz stereo float PCM to a browser over WebSocket.
-- Android receiver runs in Chrome; no APK or app installation.
-- Local-network only: the server listens on port 8765.
-- No account, cloud service, telemetry, or external audio upload.
-- GitHub Actions builds a Windows x64 executable.
+> **Early alpha:** this is the first working command-line build. The compact desktop interface, QR pairing, tray controls and background mode are planned next. Please expect bugs and test only on a trusted private Wi-Fi network.
 
-## Quick start
+## ✨ Current features
 
-1. Download `wifi-sound.exe` from the latest GitHub Actions artifact or Releases page.
-2. Connect the Windows PC and Android phone to the same private Wi-Fi network.
-3. Run `wifi-sound.exe` on Windows. Allow it on **Private networks only** if Windows Firewall asks.
-4. The console prints a local address such as `http://192.168.1.20:8765`.
-5. Open that address in Chrome on Android.
-6. Tap **Connect & play** and keep the browser tab open.
+- Captures the Windows default playback mix with system loopback.
+- Streams 48 kHz stereo PCM to a browser over WebSocket.
+- Android receiver works in Chrome; no phone app installation.
+- Local-network streaming on port 8765.
+- No account, telemetry, cloud service or external audio upload.
+- Windows x64 executable built automatically by GitHub Actions.
 
-If the address does not load, check that both devices are on the same Wi-Fi (not a guest network), and that the router does not have client/AP isolation enabled.
+## ⬇ Download and run
 
-## Build from source
+1. Open the **[Windows x64 build](https://github.com/DilipDC/wifi-sound/actions/runs/53136619338)**.
+2. Under **Artifacts**, download `wifi-sound-windows-x64` and extract the ZIP.
+3. Run `wifi-sound.exe` on your Windows PC.
+4. If Windows Firewall asks, allow it on **Private networks only**.
+5. Open the local address printed in the console on your Android phone (both devices must use the same Wi-Fi).
+6. Tap **Connect & play** in the phone browser.
+
+**Note:** GitHub Actions artifacts require a GitHub sign-in and expire after 30 days. A permanent one-click release download will be added after the desktop build is ready.
+
+## 🛠 Build from source
 
 Requirements: Rust 1.85+ and the MSVC C++ Build Tools on Windows.
 
 ```powershell
 git clone https://github.com/DilipDC/wifi-sound
 cd wifi-sound
+cd server
 cargo build --release
-.	arget\release\wifi-sound.exe
+.\target\release\wifi-sound.exe
 ```
 
-## Network and privacy
+## 🔒 Network and privacy
 
-Audio stays on your local network. The server binds to all network interfaces so your phone can reach it, and currently has no pairing password. Use it only on a trusted private network, do not forward port 8765 from your router, and choose **Private networks only** in Windows Firewall. Stop the server when you are finished.
+Audio stays on your local network. The server currently listens on all network interfaces and does not yet have QR/PIN authentication. Use it only on a trusted private network, do not forward port 8765 from your router, and select **Private networks only** in Windows Firewall. Stop the program when you are finished.
 
-## Performance
+## ⚡ Performance
 
-The project is designed to stay small and efficient, but RAM and CPU use vary by Windows audio driver, Rust build, number of connected receivers, and browser. The 10–20 MB RAM figure is a target to measure and optimize, not a verified guarantee. This first version sends uncompressed PCM; Opus compression is planned to reduce Wi-Fi bandwidth.
+The release binary is built with size optimization, link-time optimization and symbol stripping. Actual RAM, CPU and latency depend on Windows, audio drivers and connected receivers. The 10–20 MB RAM goal is not yet measured or guaranteed. This version uses uncompressed PCM; Opus compression is planned to reduce network bandwidth.
 
-## Roadmap
+## 🗺 Roadmap
 
 - [x] Windows system-audio loopback capture
-- [x] Local HTTP receiver page
+- [x] Local web receiver
 - [x] WebSocket audio transport
 - [x] Android browser playback and volume control
-- [x] Windows x64 CI build
-- [ ] Opus low-bitrate mode
-- [ ] QR-code pairing
-- [ ] Connection authentication / pairing PIN
-- [ ] Installer and signed releases
-- [ ] Measure RAM, CPU, latency, and audio quality on real hardware
+- [x] Windows x64 CI executable
+- [ ] Small native Windows desktop app instead of a terminal window
+- [ ] Start / stop controls and visible permission / firewall guidance
+- [ ] QR code for phone pairing
+- [ ] Connected-device list and disconnect controls
+- [ ] Optional run-in-background mode and Windows notification-area (tray) menu
+- [ ] Opus low-bitrate streaming
+- [ ] Pairing PIN / authentication
+- [ ] Measure RAM, CPU, latency and audio quality on real hardware
+- [ ] Permanent release download and installer
+
+## 🤝 Contributing
+
+Bug reports, feature requests and pull requests are welcome. Please include Windows version, audio device and a short description of the issue.
 
 ## License
 
