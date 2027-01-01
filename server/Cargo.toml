@@ -7,11 +7,14 @@ license = "MIT"
 
 [dependencies]
 axum = { version = "0.8", features = ["ws"] }
+axum-server = { version = "0.7.2", features = ["tls-rustls"] }
+cpal = "0.16"
 eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow"] }
 futures-util = "0.3"
 flexaudio = "0.8.2"
 local-ip-address = "0.6"
 qrcode = "0.14"
+rcgen = "0.13"
 serde = { version = "1", features = ["derive"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "sync", "time"] }
 uuid = { version = "1", features = ["v4"] }
