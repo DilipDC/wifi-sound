@@ -8,7 +8,7 @@ use axum::{
     Router,
 };
 use eframe::egui;
-use flexaudio::{open, OutputFormat, SourceKind, StreamConfig};
+use flexaudio::{devices, open, DeviceInfo, OutputFormat, SourceKind, StreamConfig};
 use futures_util::StreamExt;
 use qrcode::{Color as QrColor, QrCode};
 use serde::Deserialize;
@@ -45,6 +45,9 @@ struct WifiSoundApp {
     running: bool,
     include_system: bool,
     include_mic: bool,
+    mic_devices: Vec<DeviceInfo>,
+    mic_device_id: Option<String>,
+    mic_devices_error: Option<String>,
     phone_url: String,
     qr_texture: Option<egui::TextureHandle>,
     clients: Arc<AtomicUsize>,
@@ -69,11 +72,29 @@ impl WifiSoundApp {
             .build()
             .expect("Could not create background runtime");
 
+        let (mic_devices, mic_device_id, mic_devices_error) = match devices() {
+            Ok(all_devices) => {
+                let microphones: Vec<DeviceInfo> = all_devices
+                    .into_iter()
+                    .filter(|device| device.source_kind == SourceKind::Mic && !device.is_loopback)
+                    .collect();
+                let selected = microphones
+                    .iter()
+                    .find(|device| device.is_default)
+                    .map(|device| device.id.clone());
+                (microphones, selected, None)
+            }
+            Err(error) => (Vec::new(), None, Some(error.to_string())),
+        };
+
         Self {
             runtime,
             running: false,
             include_system: true,
             include_mic: false,
+            mic_devices,
+            mic_device_id,
+            mic_devices_error,
             phone_url: String::new(),
             qr_texture: None,
             clients: Arc::new(AtomicUsize::new(0)),
@@ -87,6 +108,27 @@ impl WifiSoundApp {
             errors,
             error_tx,
             status: "Ready. Select audio sources, then press Start.".into(),
+        }
+    }
+
+    fn refresh_microphones(&mut self) {
+        let previous = self.mic_device_id.clone();
+        match devices() {
+            Ok(all_devices) => {
+                self.mic_devices = all_devices
+                    .into_iter()
+                    .filter(|device| device.source_kind == SourceKind::Mic && !device.is_loopback)
+                    .collect();
+                self.mic_device_id = previous
+                    .filter(|id| self.mic_devices.iter().any(|device| &device.id == id))
+                    .or_else(|| self.mic_devices.iter()
+                        .find(|device| device.is_default)
+                        .map(|device| device.id.clone()));
+                self.mic_devices_error = None;
+            }
+            Err(error) => {
+                self.mic_devices_error = Some(error.to_string());
+            }
         }
     }
 
@@ -179,6 +221,7 @@ impl WifiSoundApp {
         let error_tx = self.error_tx.clone();
         let include_system = self.include_system;
         let include_mic = self.include_mic;
+        let mic_device_id = self.mic_device_id.clone();
         let chunks_counter = self.audio_chunks.clone();
         let peak_bits = self.audio_peak_bits.clone();
         let capture_failed = self.capture_failed.clone();
@@ -192,11 +235,16 @@ impl WifiSoundApp {
                     (false, true) => SourceKind::Mic,
                     (false, false) => return,
                 };
-                let config = StreamConfig {
+                let mut config = StreamConfig {
                     kind,
                     output: OutputFormat { sample_rate: 48_000, channels: 2 },
                     ..Default::default()
                 };
+                match kind {
+                    SourceKind::Mic => config.device_id = mic_device_id,
+                    SourceKind::Mix => config.mix_mic_device_id = mic_device_id,
+                    _ => {}
+                }
 
                 let mut stream = match open(config) {
                     Ok(stream) => stream,
@@ -332,8 +380,40 @@ impl eframe::App for WifiSoundApp {
                     ui.checkbox(&mut self.include_system, "PC system audio");
                     ui.checkbox(&mut self.include_mic, "Microphone");
                 });
-                ui.label(egui::RichText::new("Choose one or both. The microphone uses Windows privacy permissions.")
-                    .small().color(egui::Color32::GRAY));
+                if self.include_mic {
+                    ui.horizontal(|ui| {
+                        ui.label("Microphone input");
+                        let selected_name = self.mic_device_id.as_ref()
+                            .and_then(|id| self.mic_devices.iter().find(|device| &device.id == id))
+                            .map(|device| if device.name.is_empty() { "Microphone device".to_string() } else { device.name.clone() })
+                            .unwrap_or_else(|| "Default microphone".to_string());
+                        egui::ComboBox::from_id_salt("wifi-sound-microphone")
+                            .selected_text(selected_name)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut self.mic_device_id, None, "Default microphone");
+                                for device in &self.mic_devices {
+                                    let label = if device.is_default {
+                                        format!("{} (default)", device.name)
+                                    } else {
+                                        device.name.clone()
+                                    };
+                                    ui.selectable_value(&mut self.mic_device_id, Some(device.id.clone()), label);
+                                }
+                            });
+                        if ui.small_button("↻").on_hover_text("Refresh microphone list").clicked() {
+                            self.refresh_microphones();
+                        }
+                    });
+                    if let Some(error) = &self.mic_devices_error {
+                        ui.label(egui::RichText::new(format!("Microphone list unavailable: {error}"))
+                            .small().color(egui::Color32::YELLOW));
+                    }
+                    ui.label(egui::RichText::new("Windows: allow desktop apps to access your microphone in Privacy settings.")
+                        .small().color(egui::Color32::GRAY));
+                } else {
+                    ui.label(egui::RichText::new("Choose PC audio, microphone, or both.")
+                        .small().color(egui::Color32::GRAY));
+                }
             });
 
             ui.add_space(5.0);
