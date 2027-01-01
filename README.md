@@ -1,82 +1,61 @@
-# WiFi Sound
+# WiFi Sound V5
 
 <p align="center">
-  <img src="assets/wifi-sound-banner.svg" alt="Animated WiFi Sound banner" width="100%">
+  <img src="assets/wifi-sound-banner.svg" alt="WiFi Sound" width="100%">
 </p>
 
 <p align="center">
-  <strong>Stream Windows PC audio to your Android phone over your own Wi-Fi.</strong><br>
-  No Android APK. No cloud audio upload. Just your local network.
+  <strong>Share Windows PC audio with your phone using one QR scan.</strong><br>
+  Native Windows window · Android browser receiver · Local Wi-Fi audio
 </p>
 
-<p align="center">
-  <a href="https://github.com/DilipDC/wifi-sound/actions/runs/53136619338"><strong>⬇ Download Windows x64 build</strong></a>
-  ·
-  <a href="https://github.com/DilipDC/wifi-sound/issues">Report a problem</a>
-</p>
+## V5 highlights
 
-> **Early alpha:** this is the first working command-line build. The compact desktop interface, QR pairing, tray controls and background mode are planned next. Please expect bugs and test only on a trusted private Wi-Fi network.
+- **One-scan pairing:** open the phone page by scanning the QR code.
+- **Automatic phone connection:** the browser connects to the PC as soon as the page opens.
+- **One-tap playback:** tap Enable sound once to satisfy the mobile browser audio-gesture requirement.
+- **QR hides after connection:** the PC window changes to a connected-phone view; use Pair another phone to show the QR again.
+- **PC system audio, microphone, or both:** select the sources before sharing.
+- **Live diagnostics:** connected-phone count, audio packet count, and input-level meter.
+- **Private-LAN pairing token:** a random token is generated for each sharing session.
+- **No phone app or cloud audio service:** the receiver runs in the phone browser.
 
-## ✨ Current features
+## Run on Windows
 
-- Captures the Windows default playback mix with system loopback.
-- Streams 48 kHz stereo PCM to a browser over WebSocket.
-- Android receiver works in Chrome; no phone app installation.
-- Local-network streaming on port 8765.
-- No account, telemetry, cloud service or external audio upload.
-- Windows x64 executable built automatically by GitHub Actions.
+1. Download the latest **wifi-sound-windows-x64** artifact from [GitHub Actions](https://github.com/DilipDC/wifi-sound/actions).
+2. Extract the ZIP and run `wifi-sound.exe`.
+3. In Windows Firewall, allow it on **Private networks only** if prompted.
+4. Select PC audio, microphone, or both, then press **Start sharing**.
+5. Scan the QR code using the phone camera. Wait for the PC window to show **Phone connected**.
+6. On the phone page, tap **Enable sound** once and adjust the volume.
 
-## ⬇ Download and run
+Both devices must be connected to the same trusted private Wi-Fi network. Keep the phone browser page open while listening.
 
-1. Open the **[Windows x64 build](https://github.com/DilipDC/wifi-sound/actions/runs/53136619338)**.
-2. Under **Artifacts**, download `wifi-sound-windows-x64` and extract the ZIP.
-3. Run `wifi-sound.exe` on your Windows PC.
-4. If Windows Firewall asks, allow it on **Private networks only**.
-5. Open the local address printed in the console on your Android phone (both devices must use the same Wi-Fi).
-6. Tap **Connect & play** in the phone browser.
+## Audio troubleshooting
 
-**Note:** GitHub Actions artifacts require a GitHub sign-in and expire after 30 days. A permanent one-click release download will be added after the desktop build is ready.
+- If the PC input meter stays at 0%, play audio on the PC and check the selected Windows output device.
+- For microphone streaming, enable microphone access in **Windows Settings → Privacy & security → Microphone** and allow desktop apps.
+- If the phone connects but stays silent, check the phone's media volume and tap **Enable sound** on the receiver page.
+- If the phone never appears in the PC window, check that both devices are on the same Wi-Fi and that Windows Firewall allows the app on Private networks.
 
-## 🛠 Build from source
+## Build from source
 
-Requirements: Rust 1.85+ and the MSVC C++ Build Tools on Windows.
+Requirements: Rust 1.85+ and the MSVC C++ Build Tools.
 
 ```powershell
 git clone https://github.com/DilipDC/wifi-sound
-cd wifi-sound
-cd server
+cd wifi-sound\server
 cargo build --release
 .\target\release\wifi-sound.exe
 ```
 
-## 🔒 Network and privacy
+## Privacy and safety
 
-Audio stays on your local network. The server currently listens on all network interfaces and does not yet have QR/PIN authentication. Use it only on a trusted private network, do not forward port 8765 from your router, and select **Private networks only** in Windows Firewall. Stop the program when you are finished.
+Audio is sent over your local network. Use only a trusted private Wi-Fi network, do not forward port 8765 from your router, and do not expose this app directly to the public internet. The temporary pairing token protects the WebSocket audio endpoint but does not encrypt local Wi-Fi traffic. Stop sharing when finished.
 
-## ⚡ Performance
+## Performance status
 
-The release binary is built with size optimization, link-time optimization and symbol stripping. Actual RAM, CPU and latency depend on Windows, audio drivers and connected receivers. The 10–20 MB RAM goal is not yet measured or guaranteed. This version uses uncompressed PCM; Opus compression is planned to reduce network bandwidth.
-
-## 🗺 Roadmap
-
-- [x] Windows system-audio loopback capture
-- [x] Local web receiver
-- [x] WebSocket audio transport
-- [x] Android browser playback and volume control
-- [x] Windows x64 CI executable
-- [ ] Small native Windows desktop app instead of a terminal window
-- [ ] Start / stop controls and visible permission / firewall guidance
-- [ ] QR code for phone pairing
-- [ ] Connected-device list and disconnect controls
-- [ ] Optional run-in-background mode and Windows notification-area (tray) menu
-- [ ] Opus low-bitrate streaming
-- [ ] Pairing PIN / authentication
-- [ ] Measure RAM, CPU, latency and audio quality on real hardware
-- [ ] Permanent release download and installer
-
-## 🤝 Contributing
-
-Bug reports, feature requests and pull requests are welcome. Please include Windows version, audio device and a short description of the issue.
+The release build uses size optimization, link-time optimization and symbol stripping. Actual RAM use, CPU use, latency and audio quality still need measurement on real Windows hardware. Audio is currently uncompressed 48 kHz stereo PCM; Opus compression and tray mode are future improvements.
 
 ## License
 
