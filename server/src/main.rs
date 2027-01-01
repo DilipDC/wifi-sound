@@ -8,7 +8,7 @@ use axum::{
     Router,
 };
 use eframe::egui;
-use flexaudio::{devices, open, DeviceInfo, OutputFormat, SourceKind, StreamConfig};
+use flexaudio::{devices, open, DeviceInfo, Event, OutputFormat, SourceKind, StreamConfig};
 use futures_util::StreamExt;
 use qrcode::{Color as QrColor, QrCode};
 use serde::Deserialize;
@@ -276,14 +276,50 @@ impl WifiSoundApp {
                     }
 
                     while let Some(event) = stream.poll_event() {
-                        let detail = format!("{event:?}");
-                        if detail.contains("PermissionDenied")
-                            || detail.contains("TerminalError")
-                            || detail.contains("DeviceLost")
-                            || detail.contains("StreamStalled")
-                            || detail.contains("SilenceWhileSourceActive")
-                        {
-                            let _ = error_tx.send(format!("Audio diagnostic: {detail}"));
+                        match event {
+                            Event::PermissionDenied { permission, detail } => {
+                                capture_failed.store(true, Ordering::Relaxed);
+                                let _ = error_tx.send(format!(
+                                    "FATAL: {permission} permission denied: {detail}"
+                                ));
+                                break;
+                            }
+                            Event::TerminalError { error } => {
+                                capture_failed.store(true, Ordering::Relaxed);
+                                let _ = error_tx.send(format!(
+                                    "FATAL: Audio capture stopped: {error}"
+                                ));
+                                break;
+                            }
+                            Event::Error(detail) => {
+                                capture_failed.store(true, Ordering::Relaxed);
+                                let _ = error_tx.send(format!(
+                                    "FATAL: Audio capture error: {detail}"
+                                ));
+                                break;
+                            }
+                            Event::DeviceLost => {
+                                let _ = error_tx.send(
+                                    "Audio diagnostic: The selected input device was disconnected. Reconnect it and restart capture.".into()
+                                );
+                            }
+                            Event::StreamStalled => {
+                                let _ = error_tx.send(
+                                    "Audio diagnostic: No audio is arriving from the selected input. Check the microphone and Windows input settings.".into()
+                                );
+                            }
+                            Event::SilenceWhileSourceActive { detail } => {
+                                let _ = error_tx.send(format!("Audio diagnostic: {detail}"));
+                            }
+                            Event::RecoverableError { error } => {
+                                let _ = error_tx.send(format!("Audio warning: {error}"));
+                            }
+                            Event::PermissionPending { permission, detail } => {
+                                let _ = error_tx.send(format!(
+                                    "Audio warning: {permission} permission pending: {detail}"
+                                ));
+                            }
+                            _ => {}
                         }
                     }
 
