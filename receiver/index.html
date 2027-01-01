@@ -3,72 +3,143 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#101522">
-<title>WiFi Sound</title>
+<meta name="theme-color" content="#0b1020">
+<title>WiFi Sound V5</title>
 <style>
-:root{color-scheme:dark;font-family:system-ui,-apple-system,Segoe UI,sans-serif}
+:root{color-scheme:dark;font-family:Inter,system-ui,-apple-system,Segoe UI,sans-serif}
 *{box-sizing:border-box}
-body{margin:0;min-height:100vh;display:grid;place-items:center;background:radial-gradient(circle at 50% 0,#23395d,#101522 58%);color:#f5f7fb;padding:22px}
-.card{width:min(100%,430px);padding:28px;border:1px solid #34435d;border-radius:26px;background:#182235ef;box-shadow:0 22px 70px #0007}
-.logo{width:58px;height:58px;display:grid;place-items:center;border-radius:18px;background:#2868e8;font-size:28px}
-h1{font-size:28px;margin:20px 0 5px}
-.sub{color:#aab8cf;margin:0 0 26px}
-.status{display:flex;align-items:center;gap:10px;padding:13px 15px;border-radius:13px;background:#111a2a;color:#c4d0e3;font-size:14px}
-.dot{width:9px;height:9px;border-radius:50%;background:#8492a8}
-.dot.on{background:#3ddc97;box-shadow:0 0 12px #3ddc97}
-button{width:100%;border:0;border-radius:14px;padding:16px;background:#3478f6;color:white;font-weight:700;font-size:16px;margin:22px 0 18px}
-button:disabled{opacity:.65}
+body{margin:0;min-height:100vh;display:grid;place-items:center;padding:20px;background:radial-gradient(ellipse at top,#1b3763 0,#10182c 45%,#090e19 100%);color:#f4f7ff}
+.card{width:min(100%,440px);padding:28px;border:1px solid #344765;border-radius:28px;background:linear-gradient(155deg,#1b2942f5,#111a2bef);box-shadow:0 24px 90px #0008}
+.top{display:flex;align-items:center;gap:14px}
+.logo{width:58px;height:58px;display:grid;place-items:center;border-radius:18px;background:linear-gradient(135deg,#438bff,#635bff);font-size:30px;box-shadow:0 8px 26px #377aff55}
+.version{font-size:11px;letter-spacing:1.4px;color:#83b4ff;font-weight:800}
+h1{font-size:26px;margin:3px 0}
+.sub{color:#aab9d2;margin:21px 0}
+.status{display:flex;align-items:center;gap:10px;padding:14px;border:1px solid #30425d;border-radius:15px;background:#0d1628;color:#d7e3f6;font-size:14px}
+.dot{width:9px;height:9px;border-radius:50%;background:#8290a5;flex:none}
+.dot.on{background:#35df9a;box-shadow:0 0 14px #35df9a}
+button{width:100%;border:0;border-radius:15px;padding:17px;background:linear-gradient(110deg,#347cf5,#625cf5);color:white;font-weight:800;font-size:16px;margin:20px 0 15px;cursor:pointer;box-shadow:0 8px 25px #315ee955}
+button:disabled{opacity:.45;cursor:wait}
 .label{display:flex;justify-content:space-between;color:#c4d0e3;font-size:14px}
 input{width:100%;accent-color:#5790ff;margin:15px 0}
-.note{font-size:12px;color:#8fa0bb;line-height:1.6;margin-top:20px}
+.info{display:flex;justify-content:space-between;gap:12px;color:#879bb9;font-size:12px;margin-top:12px}
+.note{font-size:12px;color:#8fa0bb;line-height:1.65;margin:22px 0 0}
 </style>
 </head>
 <body>
 <main class="card">
-  <div class="logo">♫</div>
-  <h1>WiFi Sound</h1>
-  <p class="sub">Your PC audio and microphone. On your phone.</p>
-  <div class="status"><span class="dot" id="dot"></span><span id="status">Not connected</span></div>
-  <button id="connect">Connect &amp; play</button>
+  <div class="top">
+    <div class="logo">♫</div>
+    <div><div class="version">DESKTOP AUDIO LINK • V5</div><h1>WiFi Sound</h1></div>
+  </div>
+  <p class="sub">Your PC sound, delivered to this phone over Wi-Fi.</p>
+  <div class="status"><span class="dot" id="dot"></span><span id="status">Connecting to your PC…</span></div>
+  <button id="play" disabled>Connecting…</button>
   <div class="label"><span>Phone volume</span><strong id="volumeValue">80%</strong></div>
   <input id="volume" type="range" min="0" max="100" value="80" aria-label="Phone volume">
-  <p class="note">The PC owner chooses whether to share system audio, microphone audio, or both. Both devices must be on the same trusted private Wi-Fi. Keep this tab open while listening.</p>
+  <div class="info"><span id="packetCount">0 audio packets</span><span id="mode">Waiting for sound</span></div>
+  <p class="note">The phone connects automatically when this page opens. Tap <b>Enable sound</b> once because mobile browsers require a touch before playing audio. Keep this page open while listening.</p>
 </main>
 <script>
-let ws=null,ctx=null,nextStart=0,gain=null;
+let ws=null,ctx=null,gain=null,nextStart=0,audioEnabled=false,pending=[];
+const MAX_PENDING=10;
 const statusEl=document.getElementById('status');
 const dot=document.getElementById('dot');
-const button=document.getElementById('connect');
+const button=document.getElementById('play');
 const slider=document.getElementById('volume');
+const packetCount=document.getElementById('packetCount');
+const mode=document.getElementById('mode');
 const pairingToken=new URLSearchParams(location.search).get('token');
-function setStatus(text,connected=false){statusEl.textContent=text;dot.classList.toggle('on',connected)}
-slider.addEventListener('input',()=>{document.getElementById('volumeValue').textContent=slider.value+'%';if(gain)gain.gain.value=Number(slider.value)/100});
-button.addEventListener('click',async()=>{
-  if(ws&&ws.readyState===WebSocket.OPEN){ws.close();return}
-  if(!pairingToken){setStatus('Missing pairing code. Scan the QR from the PC app.');return}
-  try{
-    ctx=new (window.AudioContext||window.webkitAudioContext)({sampleRate:48000});
-    await ctx.resume();
-    gain=ctx.createGain();gain.gain.value=Number(slider.value)/100;gain.connect(ctx.destination);
-    ws=new WebSocket('ws://'+location.host+'/ws?token='+encodeURIComponent(pairingToken));ws.binaryType='arraybuffer';
-    button.disabled=true;setStatus('Connecting…');
-    ws.onopen=()=>{setStatus('Connected · receiving audio',true);button.textContent='Disconnect';button.disabled=false;nextStart=ctx.currentTime+0.08};
-    ws.onclose=()=>{setStatus('Disconnected');button.textContent='Connect & play';button.disabled=false;nextStart=0};
-    ws.onerror=()=>{setStatus('Connection error. Check that the PC app is running.');button.disabled=false};
-    ws.onmessage=(event)=>{
-      if(!(event.data instanceof ArrayBuffer)||!ctx||!gain)return;
-      const samples=new Float32Array(event.data);
-      if(samples.length%2!==0)return;
-      const frames=samples.length/2;
-      const buffer=ctx.createBuffer(2,frames,48000);
-      const left=buffer.getChannelData(0),right=buffer.getChannelData(1);
-      for(let i=0,j=0;i<frames;i++,j+=2){left[i]=samples[j];right[i]=samples[j+1]}
-      const source=ctx.createBufferSource();source.buffer=buffer;source.connect(gain);
-      const start=Math.max(ctx.currentTime+0.025,nextStart);
-      source.start(start);nextStart=start+buffer.duration;
-    };
-  }catch(error){setStatus('Audio error: '+error.message);button.disabled=false}
+let packets=0,retryTimer=null;
+
+function setStatus(text,connected=false){
+  statusEl.textContent=text;
+  dot.classList.toggle('on',connected);
+}
+function connect(){
+  if(!pairingToken){setStatus('Pairing code missing. Scan the QR from the PC app.');button.textContent='No pairing code';return}
+  if(ws&&(ws.readyState===WebSocket.OPEN||ws.readyState===WebSocket.CONNECTING))return;
+  const scheme=location.protocol==='https:'?'wss:':'ws:';
+  setStatus('Connecting to your PC…');
+  ws=new WebSocket(scheme+'//'+location.host+'/ws?token='+encodeURIComponent(pairingToken));
+  ws.binaryType='arraybuffer';
+  ws.onopen=()=>{
+    setStatus('Phone linked to your PC',true);
+    button.disabled=false;
+    button.textContent=audioEnabled?'Pause sound':'▶  Enable sound';
+    mode.textContent=audioEnabled?'Audio enabled':'Tap once to play';
+  };
+  ws.onclose=()=>{
+    setStatus('Connection lost. Reconnecting…');
+    button.disabled=true;
+    button.textContent='Reconnecting…';
+    mode.textContent='Reconnecting';
+    clearTimeout(retryTimer);
+    retryTimer=setTimeout(connect,1500);
+  };
+  ws.onerror=()=>{setStatus('Network issue. Checking connection…')};
+  ws.onmessage=(event)=>{
+    if(!(event.data instanceof ArrayBuffer))return;
+    packets++;
+    packetCount.textContent=packets+' audio packets';
+    if(audioEnabled&&ctx&&gain){playPacket(event.data)}
+    else{
+      pending.push(event.data);
+      if(pending.length>MAX_PENDING)pending.shift();
+    }
+  };
+}
+function playPacket(packet){
+  if(!ctx||!gain)return;
+  const samples=new Float32Array(packet);
+  if(samples.length===0||samples.length%2!==0)return;
+  const frames=samples.length/2;
+  const buffer=ctx.createBuffer(2,frames,48000);
+  const left=buffer.getChannelData(0),right=buffer.getChannelData(1);
+  for(let i=0,j=0;i<frames;i++,j+=2){left[i]=samples[j];right[i]=samples[j+1]}
+  const source=ctx.createBufferSource();
+  source.buffer=buffer;
+  source.connect(gain);
+  let start=Math.max(ctx.currentTime+0.02,nextStart);
+  if(start>ctx.currentTime+0.25)start=ctx.currentTime+0.04;
+  source.start(start);
+  nextStart=start+buffer.duration;
+}
+slider.addEventListener('input',()=>{
+  document.getElementById('volumeValue').textContent=slider.value+'%';
+  if(gain)gain.gain.value=audioEnabled?Number(slider.value)/100:0;
 });
+button.addEventListener('click',async()=>{
+  if(!audioEnabled){
+    if(!ws||ws.readyState!==WebSocket.OPEN){setStatus('Waiting for the PC connection…');return}
+    try{
+      const AudioContextClass=window.AudioContext||window.webkitAudioContext;
+      if(!AudioContextClass)throw new Error('This browser does not support Web Audio');
+      ctx=new AudioContextClass({sampleRate:48000});
+      await ctx.resume();
+      gain=ctx.createGain();
+      gain.gain.value=Number(slider.value)/100;
+      gain.connect(ctx.destination);
+      audioEnabled=true;
+      button.textContent='Ⅱ  Pause sound';
+      mode.textContent='Audio enabled';
+      setStatus('Connected · audio is enabled',true);
+      const queued=pending;
+      pending=[];
+      queued.forEach(playPacket);
+    }catch(error){
+      setStatus('Could not start audio: '+error.message);
+    }
+  }else{
+    audioEnabled=false;
+    pending=[];
+    if(gain)gain.gain.value=0;
+    button.textContent='▶  Enable sound';
+    mode.textContent='Sound paused';
+    setStatus('Phone connected · sound paused',true);
+  }
+});
+connect();
 </script>
 </body>
 </html>
