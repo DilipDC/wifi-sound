@@ -20,6 +20,7 @@ h1{font-size:26px;margin:3px 0}
 .dot.on{background:#35df9a;box-shadow:0 0 14px #35df9a}
 button{width:100%;border:0;border-radius:15px;padding:17px;background:linear-gradient(110deg,#347cf5,#625cf5);color:white;font-weight:800;font-size:16px;margin:20px 0 15px;cursor:pointer;box-shadow:0 8px 25px #315ee955}
 button:disabled{opacity:.45;cursor:wait}
+button.secondary{background:linear-gradient(110deg,#1e8f78,#247f9b);box-shadow:0 8px 25px #1e8f7855;margin-top:8px}
 .label{display:flex;justify-content:space-between;color:#c4d0e3;font-size:14px}
 input{width:100%;accent-color:#5790ff;margin:15px 0}
 .info{display:flex;justify-content:space-between;gap:12px;color:#879bb9;font-size:12px;margin-top:12px}
@@ -35,13 +36,16 @@ input{width:100%;accent-color:#5790ff;margin:15px 0}
   <p class="sub">Your PC sound, delivered to this phone over Wi-Fi.</p>
   <div class="status"><span class="dot" id="dot"></span><span id="status">Connecting to your PC…</span></div>
   <button id="play" disabled>Connecting…</button>
+  <div class="status" style="margin-top:10px"><span class="dot" id="micDot"></span><span id="micStatus">Phone microphone is off.</span></div>
+  <button id="phoneMic" class="secondary" disabled>Start phone microphone</button>
   <div class="label"><span>Phone volume</span><strong id="volumeValue">80%</strong></div>
   <input id="volume" type="range" min="0" max="100" value="80" aria-label="Phone volume">
   <div class="info"><span id="packetCount">0 audio packets</span><span id="mode">Waiting for sound</span></div>
-  <p class="note">The phone connects automatically when this page opens. Tap <b>Enable sound</b> once because mobile browsers require a touch before playing audio. Keep this page open while listening.</p>
+  <p class="note">Tap <b>Enable sound</b> to hear PC audio. Tap <b>Start phone microphone</b> to let this phone send its microphone audio to the PC. The microphone permission prompt appears on this phone. This page must be opened using the secure HTTPS QR after installing the WiFi Sound certificate.</p>
 </main>
 <script>
 let ws=null,ctx=null,gain=null,nextStart=0,audioEnabled=false,pending=[];
+let micWs=null,micCtx=null,micStream=null,micSource=null,micProcessor=null,micMute=null,micEnabled=false;
 const MAX_PENDING=10;
 const statusEl=document.getElementById('status');
 const dot=document.getElementById('dot');
@@ -49,12 +53,19 @@ const button=document.getElementById('play');
 const slider=document.getElementById('volume');
 const packetCount=document.getElementById('packetCount');
 const mode=document.getElementById('mode');
+const micButton=document.getElementById('phoneMic');
+const micStatus=document.getElementById('micStatus');
+const micDot=document.getElementById('micDot');
 const pairingToken=new URLSearchParams(location.search).get('token');
 let packets=0,retryTimer=null;
 
 function setStatus(text,connected=false){
   statusEl.textContent=text;
   dot.classList.toggle('on',connected);
+}
+function setMicStatus(text,connected=false){
+  micStatus.textContent=text;
+  micDot.classList.toggle('on',connected);
 }
 function connect(){
   if(!pairingToken){setStatus('Pairing code missing. Scan the QR from the PC app.');button.textContent='No pairing code';return}
@@ -66,12 +77,19 @@ function connect(){
   ws.onopen=()=>{
     setStatus('Phone linked to your PC',true);
     button.disabled=false;
+    micButton.disabled=false;
     button.textContent=audioEnabled?'Pause sound':'▶  Enable sound';
     mode.textContent=audioEnabled?'Audio enabled':'Tap once to play';
+    if(location.protocol!=='https:'){
+      setMicStatus('Open the secure HTTPS QR link to enable phone microphone access.');
+    }else if(!micEnabled){
+      setMicStatus('Phone microphone is off. Tap Start phone microphone.');
+    }
   };
   ws.onclose=()=>{
     setStatus('Connection lost. Reconnecting…');
     button.disabled=true;
+    micButton.disabled=true;
     button.textContent='Reconnecting…';
     mode.textContent='Reconnecting';
     clearTimeout(retryTimer);
@@ -104,6 +122,87 @@ function playPacket(packet){
   if(start>ctx.currentTime+0.25)start=ctx.currentTime+0.04;
   source.start(start);
   nextStart=start+buffer.duration;
+}
+function resampleMonoTo48k(input,inputRate){
+  if(inputRate===48000)return input.slice();
+  const outputLength=Math.max(1,Math.floor(input.length*48000/inputRate));
+  const output=new Float32Array(outputLength);
+  const ratio=inputRate/48000;
+  for(let i=0;i<outputLength;i++){
+    const position=i*ratio;
+    const left=Math.min(Math.floor(position),input.length-1);
+    const right=Math.min(left+1,input.length-1);
+    const fraction=position-left;
+    output[i]=input[left]+(input[right]-input[left])*fraction;
+  }
+  return output;
+}
+function stopPhoneMic(){
+  micEnabled=false;
+  if(micProcessor){micProcessor.onaudioprocess=null;try{micProcessor.disconnect()}catch{}}
+  if(micSource){try{micSource.disconnect()}catch{}}
+  if(micMute){try{micMute.disconnect()}catch{}}
+  if(micWs){try{micWs.close()}catch{}}
+  if(micStream){micStream.getTracks().forEach(track=>track.stop())}
+  if(micCtx){try{micCtx.close()}catch{}}
+  micWs=null;micCtx=null;micStream=null;micSource=null;micProcessor=null;micMute=null;
+  micButton.textContent='Start phone microphone';
+  setMicStatus('Phone microphone is off.');
+}
+async function startPhoneMic(){
+  if(location.protocol!=='https:'){
+    setMicStatus('Microphone access needs the secure HTTPS receiver. Install the WiFi Sound CA first.');
+    return;
+  }
+  if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){
+    setMicStatus('This browser cannot access the microphone here. Open the secure HTTPS QR in a supported browser.');
+    return;
+  }
+  try{
+    setMicStatus('Requesting microphone permission on this phone…');
+    micStream=await navigator.mediaDevices.getUserMedia({
+      audio:{channelCount:1,echoCancellation:false,noiseSuppression:false,autoGainControl:false},
+      video:false
+    });
+    micCtx=new (window.AudioContext||window.webkitAudioContext)({sampleRate:48000});
+    await micCtx.resume();
+
+    const scheme=location.protocol==='https:'?'wss:':'ws:';
+    micWs=new WebSocket(scheme+'//'+location.host+'/mic?token='+encodeURIComponent(pairingToken));
+    micWs.binaryType='arraybuffer';
+    micWs.onmessage=(event)=>{
+      if(typeof event.data!=='string')return;
+      if(event.data==='MIC_READY'){
+        micSource=micCtx.createMediaStreamSource(micStream);
+        micProcessor=micCtx.createScriptProcessor(2048,1,1);
+        micMute=micCtx.createGain();
+        micMute.gain.value=0;
+        micProcessor.onaudioprocess=(audioEvent)=>{
+          if(!micWs||micWs.readyState!==WebSocket.OPEN||micWs.bufferedAmount>262144)return;
+          const input=audioEvent.inputBuffer.getChannelData(0);
+          const pcm=resampleMonoTo48k(input,micCtx.sampleRate);
+          micWs.send(pcm.buffer);
+        };
+        micSource.connect(micProcessor);
+        micProcessor.connect(micMute);
+        micMute.connect(micCtx.destination);
+        micEnabled=true;
+        micButton.textContent='Stop phone microphone';
+        setMicStatus('Phone microphone is streaming to the PC.',true);
+      }else if(event.data.startsWith('MIC_ERROR:')){
+        setMicStatus(event.data.replace('MIC_ERROR:','').trim());
+        stopPhoneMic();
+      }
+    };
+    micWs.onerror=()=>{setMicStatus('Could not connect the phone microphone stream.')};
+    micWs.onclose=()=>{
+      if(micEnabled){setMicStatus('Phone microphone connection closed.');stopPhoneMic()}
+    };
+    setMicStatus('Connecting phone microphone to Windows…');
+  }catch(error){
+    stopPhoneMic();
+    setMicStatus('Microphone could not start: '+error.message);
+  }
 }
 slider.addEventListener('input',()=>{
   document.getElementById('volumeValue').textContent=slider.value+'%';
@@ -138,6 +237,14 @@ button.addEventListener('click',async()=>{
     mode.textContent='Sound paused';
     setStatus('Phone connected · sound paused',true);
   }
+});
+micButton.addEventListener('click',()=>{
+  if(micEnabled||micStream){stopPhoneMic();return}
+  startPhoneMic();
+});
+window.addEventListener('pagehide',()=>{
+  stopPhoneMic();
+  if(ws)ws.close();
 });
 connect();
 </script>
