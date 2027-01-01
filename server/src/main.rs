@@ -52,6 +52,7 @@ struct WifiSoundApp {
     audio_peak_bits: Arc<AtomicU32>,
     capture_failed: Arc<AtomicBool>,
     show_qr: bool,
+    last_clients: usize,
     shutdown: Option<oneshot::Sender<()>>,
     capture_stop: Option<Arc<AtomicBool>>,
     errors: Receiver<String>,
@@ -80,6 +81,7 @@ impl WifiSoundApp {
             audio_peak_bits: Arc::new(AtomicU32::new(0.0f32.to_bits())),
             capture_failed: Arc::new(AtomicBool::new(false)),
             show_qr: false,
+            last_clients: 0,
             shutdown: None,
             capture_stop: None,
             errors,
@@ -169,6 +171,7 @@ impl WifiSoundApp {
         self.audio_peak_bits.store(0.0f32.to_bits(), Ordering::Relaxed);
         self.capture_failed.store(false, Ordering::Relaxed);
         self.show_qr = true;
+        self.last_clients = 0;
 
         let stop = Arc::new(AtomicBool::new(false));
         let capture_stop = stop.clone();
@@ -268,6 +271,7 @@ impl WifiSoundApp {
         self.phone_url.clear();
         self.qr_texture = None;
         self.show_qr = false;
+        self.last_clients = 0;
         self.clients.store(0, Ordering::Relaxed);
         self.audio_peak_bits.store(0.0f32.to_bits(), Ordering::Relaxed);
         self.status = "Stopped. Your phone has been disconnected.".into();
@@ -293,6 +297,12 @@ impl eframe::App for WifiSoundApp {
         }
 
         let connected = self.clients.load(Ordering::Relaxed);
+        if connected > 0 && self.last_clients == 0 {
+            self.show_qr = false;
+        } else if connected == 0 && self.last_clients > 0 {
+            self.show_qr = true;
+        }
+        self.last_clients = connected;
         let chunks = self.audio_chunks.load(Ordering::Relaxed);
         let peak = f32::from_bits(self.audio_peak_bits.load(Ordering::Relaxed)).clamp(0.0, 1.0);
 
@@ -313,7 +323,7 @@ impl eframe::App for WifiSoundApp {
                 });
             });
             ui.label("Send your PC sound to your phone over the same Wi-Fi.");
-            ui.add_space(12.0);
+            ui.add_space(6.0);
 
             egui::Frame::group(ui.style()).show(ui, |ui| {
                 ui.heading("01  Audio sources");
@@ -326,13 +336,13 @@ impl eframe::App for WifiSoundApp {
                     .small().color(egui::Color32::GRAY));
             });
 
-            ui.add_space(10.0);
+            ui.add_space(5.0);
             ui.horizontal(|ui| {
                 if !self.running {
-                    if ui.add_sized([190.0, 38.0], egui::Button::new("▶  Start sharing")).clicked() {
+                    if ui.add_sized([135.0, 32.0], egui::Button::new("▶ Start")).clicked() {
                         self.start(ctx);
                     }
-                } else if ui.add_sized([190.0, 38.0], egui::Button::new("■  Stop sharing")).clicked() {
+                } else if ui.add_sized([135.0, 32.0], egui::Button::new("■ Stop")).clicked() {
                     self.stop();
                 }
                 ui.label(&self.status);
@@ -372,11 +382,11 @@ impl eframe::App for WifiSoundApp {
                 ui.add_space(10.0);
                 egui::Frame::group(ui.style()).show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.heading("02  Phone connection");
+                        ui.strong("Phone connection");
                         ui.separator();
                         ui.label(format!("{connected} connected"));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let label = if self.show_qr { "Hide QR" } else { "Show QR" };
+                            let label = if self.show_qr { "Hide QR" } else { "Pair another phone" };
                             if ui.button(label).clicked() {
                                 self.show_qr = !self.show_qr;
                             }
@@ -386,7 +396,7 @@ impl eframe::App for WifiSoundApp {
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
                             if let Some(texture) = &self.qr_texture {
-                                ui.image((texture.id(), egui::vec2(132.0, 132.0)));
+                                ui.image((texture.id(), egui::vec2(112.0, 112.0)));
                             }
                             ui.vertical(|ui| {
                                 ui.label("Scan with your phone camera.");
@@ -418,8 +428,8 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("WiFi Sound V5")
-            .with_inner_size([560.0, 500.0])
-            .with_min_inner_size([480.0, 420.0]),
+            .with_inner_size([500.0, 430.0])
+            .with_min_inner_size([420.0, 360.0]),
         ..Default::default()
     };
     eframe::run_native(
