@@ -1,19 +1,21 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use axum::{
-    extract::{ws::{Message, WebSocket, WebSocketUpgrade}, ConnectInfo, Query, State},
+    extract::{ws::{Message, WebSocket, WebSocketUpgrade}, Query, State},
     http::StatusCode,
     response::{Html, IntoResponse},
     routing::get,
     Router,
 };
 use eframe::egui;
-use flexaudio::{open, SourceKind, StreamConfig};
+use flexaudio::{open, OutputFormat, SourceKind, StreamConfig};
 use futures_util::StreamExt;
 use qrcode::{Color as QrColor, QrCode};
 use serde::Deserialize;
 use std::{
     net::SocketAddr,
     sync::{
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering},
         mpsc::{self, Receiver, Sender},
         Arc,
     },
@@ -22,6 +24,7 @@ use std::{
 };
 use tokio::sync::{broadcast, oneshot};
 
+const APP_VERSION: &str = "5.0";
 const PORT: u16 = 8765;
 const RECEIVER_HTML: &str = include_str!("../../receiver/index.html");
 
@@ -45,6 +48,10 @@ struct WifiSoundApp {
     phone_url: String,
     qr_texture: Option<egui::TextureHandle>,
     clients: Arc<AtomicUsize>,
+    audio_chunks: Arc<AtomicU64>,
+    audio_peak_bits: Arc<AtomicU32>,
+    capture_failed: Arc<AtomicBool>,
+    force_show_qr: bool,
     shutdown: Option<oneshot::Sender<()>>,
     capture_stop: Option<Arc<AtomicBool>>,
     errors: Receiver<String>,
@@ -53,12 +60,14 @@ struct WifiSoundApp {
 }
 
 impl WifiSoundApp {
-    fn new(_cc: &eframe::CreationContext<'_>) -> Self {
+    fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        cc.egui_ctx.set_visuals(egui::Visuals::dark());
         let (error_tx, errors) = mpsc::channel();
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()
             .expect("Could not create background runtime");
+
         Self {
             runtime,
             running: false,
@@ -67,30 +76,38 @@ impl WifiSoundApp {
             phone_url: String::new(),
             qr_texture: None,
             clients: Arc::new(AtomicUsize::new(0)),
+            audio_chunks: Arc::new(AtomicU64::new(0)),
+            audio_peak_bits: Arc::new(AtomicU32::new(0.0f32.to_bits())),
+            capture_failed: Arc::new(AtomicBool::new(false)),
+            force_show_qr: false,
             shutdown: None,
             capture_stop: None,
             errors,
             error_tx,
-            status: "Ready. Choose audio sources and press Start.".into(),
+            status: "Ready. Select audio sources, then press Start.".into(),
         }
     }
 
     fn start(&mut self, ctx: &egui::Context) {
+        if self.running {
+            return;
+        }
         if !self.include_system && !self.include_mic {
-            self.status = "Select PC audio, microphone, or both first.".into();
+            self.status = "Choose PC audio or microphone first.".into();
             return;
         }
 
         let ip = match local_ip_address::local_ip() {
             Ok(ip) => ip.to_string(),
             Err(error) => {
-                self.status = format!("Could not detect your Wi-Fi IP: {error}");
+                self.status = format!("Could not find your Wi-Fi address: {error}");
                 return;
             }
         };
-
+        let host = if ip.contains(':') { format!("[{ip}]") } else { ip };
         let token = uuid::Uuid::new_v4().simple().to_string();
-        let url = format!("http://{ip}:{PORT}/?token={token}");
+        let url = format!("http://{host}:{PORT}/?token={token}");
+
         let code = match QrCode::new(url.as_bytes()) {
             Ok(code) => code,
             Err(error) => {
@@ -98,7 +115,6 @@ impl WifiSoundApp {
                 return;
             }
         };
-
         let side = code.width() + 8;
         let mut pixels = vec![egui::Color32::WHITE; side * side];
         for y in 0..code.width() {
@@ -110,13 +126,16 @@ impl WifiSoundApp {
         }
         let rgba: Vec<u8> = pixels.iter().flat_map(|pixel| pixel.to_array()).collect();
         let image = egui::ColorImage::from_rgba_unmultiplied([side, side], &rgba);
-        self.qr_texture = Some(ctx.load_texture("pairing-qr", image, egui::TextureOptions::NEAREST));
+        self.qr_texture = Some(ctx.load_texture(
+            "wifi-sound-pairing",
+            image,
+            egui::TextureOptions::NEAREST,
+        ));
 
-        let (audio_tx, _) = broadcast::channel::<Vec<u8>>(32);
-        let clients = self.clients.clone();
+        let (audio_tx, _) = broadcast::channel::<Vec<u8>>(64);
         let state = ServerState {
             audio: audio_tx.clone(),
-            clients,
+            clients: self.clients.clone(),
             token: Arc::new(token),
         };
         let app = Router::new()
@@ -124,10 +143,12 @@ impl WifiSoundApp {
             .route("/ws", get(websocket_handler))
             .with_state(state);
 
-        let listener = match self.runtime.block_on(tokio::net::TcpListener::bind(("0.0.0.0", PORT))) {
+        let listener = match self.runtime.block_on(
+            tokio::net::TcpListener::bind(("0.0.0.0", PORT))
+        ) {
             Ok(listener) => listener,
             Err(error) => {
-                self.status = format!("Could not start server on port {PORT}: {error}");
+                self.status = format!("Could not open local port {PORT}: {error}");
                 self.qr_texture = None;
                 return;
             }
@@ -144,14 +165,23 @@ impl WifiSoundApp {
             }).await;
         });
 
+        self.audio_chunks.store(0, Ordering::Relaxed);
+        self.audio_peak_bits.store(0.0f32.to_bits(), Ordering::Relaxed);
+        self.capture_failed.store(false, Ordering::Relaxed);
+        self.force_show_qr = false;
+
         let stop = Arc::new(AtomicBool::new(false));
         let capture_stop = stop.clone();
         let capture_sender = audio_tx;
         let error_tx = self.error_tx.clone();
         let include_system = self.include_system;
         let include_mic = self.include_mic;
-        thread::Builder::new()
-            .name("wifi-sound-audio".into())
+        let chunks_counter = self.audio_chunks.clone();
+        let peak_bits = self.audio_peak_bits.clone();
+        let capture_failed = self.capture_failed.clone();
+
+        let spawn_result = thread::Builder::new()
+            .name("wifi-sound-capture".into())
             .spawn(move || {
                 let kind = match (include_system, include_mic) {
                     (true, true) => SourceKind::Mix,
@@ -159,38 +189,72 @@ impl WifiSoundApp {
                     (false, true) => SourceKind::Mic,
                     (false, false) => return,
                 };
-                let config = StreamConfig { kind, ..Default::default() };
+                let config = StreamConfig {
+                    kind,
+                    output: OutputFormat { sample_rate: 48_000, channels: 2 },
+                    ..Default::default()
+                };
+
                 let mut stream = match open(config) {
                     Ok(stream) => stream,
                     Err(error) => {
-                        let _ = error_tx.send(format!("Audio capture could not open: {error}"));
+                        capture_failed.store(true, Ordering::Relaxed);
+                        let _ = error_tx.send(format!("FATAL: Audio capture could not open: {error}"));
                         return;
                     }
                 };
                 if let Err(error) = stream.start() {
-                    let _ = error_tx.send(format!("Audio capture could not start: {error}"));
+                    capture_failed.store(true, Ordering::Relaxed);
+                    let _ = error_tx.send(format!("FATAL: Audio capture could not start: {error}"));
                     return;
                 }
+                let _ = error_tx.send("Audio capture is running. Play a sound to test the level.".into());
+
                 while !capture_stop.load(Ordering::Relaxed) {
-                    if let Some(chunk) = stream.poll_chunk() {
+                    let mut received_chunk = false;
+                    while let Some(chunk) = stream.poll_chunk() {
+                        received_chunk = true;
+                        peak_bits.store(chunk.peak.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+                        chunks_counter.fetch_add(1, Ordering::Relaxed);
+
                         let mut bytes = Vec::with_capacity(chunk.data.len() * 4);
                         for sample in chunk.data {
-                            bytes.extend_from_slice(&sample.to_le_bytes());
+                            bytes.extend_from_slice(&sample.clamp(-1.0, 1.0).to_le_bytes());
                         }
                         let _ = capture_sender.send(bytes);
-                    } else {
+                    }
+
+                    while let Some(event) = stream.poll_event() {
+                        let detail = format!("{event:?}");
+                        if detail.contains("PermissionDenied")
+                            || detail.contains("TerminalError")
+                            || detail.contains("DeviceLost")
+                            || detail.contains("StreamStalled")
+                            || detail.contains("SilenceWhileSourceActive")
+                        {
+                            let _ = error_tx.send(format!("Audio diagnostic: {detail}"));
+                        }
+                    }
+
+                    if !received_chunk {
                         thread::sleep(Duration::from_millis(2));
                     }
                 }
                 stream.stop();
-            })
-            .expect("Could not create audio capture thread");
+            });
+
+        if let Err(error) = spawn_result {
+            let _ = shutdown_tx.send(());
+            self.status = format!("Could not start audio worker: {error}");
+            self.qr_texture = None;
+            return;
+        }
 
         self.shutdown = Some(shutdown_tx);
         self.capture_stop = Some(stop);
         self.phone_url = url;
         self.running = true;
-        self.status = "Running. Scan the QR code with your phone camera.".into();
+        self.status = "Starting audio. Scan the QR code with your phone.".into();
     }
 
     fn stop(&mut self) {
@@ -203,66 +267,143 @@ impl WifiSoundApp {
         self.running = false;
         self.phone_url.clear();
         self.qr_texture = None;
+        self.force_show_qr = false;
         self.clients.store(0, Ordering::Relaxed);
-        self.status = "Stopped.".into();
+        self.audio_peak_bits.store(0.0f32.to_bits(), Ordering::Relaxed);
+        self.status = "Stopped. Your phone has been disconnected.".into();
     }
 }
 
 impl eframe::App for WifiSoundApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        ctx.request_repaint_after(Duration::from_millis(500));
-        if let Ok(error) = self.errors.try_recv() {
-            self.status = error;
+        ctx.request_repaint_after(Duration::from_millis(250));
+
+        while let Ok(message) = self.errors.try_recv() {
+            if let Some(detail) = message.strip_prefix("FATAL: ") {
+                self.status = detail.to_string();
+                self.capture_failed.store(true, Ordering::Relaxed);
+            } else {
+                self.status = message;
+            }
+        }
+        if self.capture_failed.swap(false, Ordering::Relaxed) && self.running {
+            let failure = self.status.clone();
+            self.stop();
+            self.status = failure;
         }
 
+        let connected = self.clients.load(Ordering::Relaxed);
+        let chunks = self.audio_chunks.load(Ordering::Relaxed);
+        let peak = f32::from_bits(self.audio_peak_bits.load(Ordering::Relaxed)).clamp(0.0, 1.0);
+
         egui::CentralPanel::default().show(ctx, |ui| {
-            ui.heading("WiFi Sound");
-            ui.label("Stream your PC audio to your phone over your private Wi-Fi.");
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.heading("♫  WiFi Sound");
+                    ui.label(egui::RichText::new(format!("DESKTOP • VERSION {APP_VERSION}"))
+                        .small().color(egui::Color32::from_rgb(115, 171, 255)));
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let (label, color) = if self.running {
+                        ("● LIVE", egui::Color32::from_rgb(65, 210, 145))
+                    } else {
+                        ("○ STOPPED", egui::Color32::from_rgb(160, 170, 190))
+                    };
+                    ui.label(egui::RichText::new(label).strong().color(color));
+                });
+            });
+            ui.label("Send your PC sound to your phone over the same Wi-Fi.");
             ui.add_space(12.0);
 
-            ui.group(|ui| {
-                ui.label("Audio sources");
-                ui.add_enabled(!self.running, egui::Checkbox::new(&mut self.include_system, "PC system audio"));
-                ui.add_enabled(!self.running, egui::Checkbox::new(&mut self.include_mic, "Microphone input"));
-                ui.label("Choose either source or both together.");
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.heading("01  Audio sources");
+                ui.add_space(4.0);
+                ui.add_enabled_ui(!self.running, |ui| {
+                    ui.checkbox(&mut self.include_system, "PC system audio");
+                    ui.checkbox(&mut self.include_mic, "Microphone");
+                });
+                ui.label(egui::RichText::new("Choose one or both. The microphone uses Windows privacy permissions.")
+                    .small().color(egui::Color32::GRAY));
             });
 
-            ui.add_space(12.0);
+            ui.add_space(10.0);
             ui.horizontal(|ui| {
                 if !self.running {
-                    if ui.button("▶  Start streaming").clicked() {
+                    if ui.add_sized([190.0, 38.0], egui::Button::new("▶  Start sharing")).clicked() {
                         self.start(ctx);
                     }
-                } else if ui.button("■  Stop streaming").clicked() {
+                } else if ui.add_sized([190.0, 38.0], egui::Button::new("■  Stop sharing")).clicked() {
                     self.stop();
                 }
-                ui.label(if self.running { "● LIVE" } else { "○ STOPPED" });
+                ui.label(&self.status);
             });
 
-            ui.add_space(8.0);
-            ui.label(&self.status);
             if self.running {
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if let Some(texture) = &self.qr_texture {
-                        ui.image((texture.id(), egui::vec2(190.0, 190.0)));
-                    }
-                    ui.vertical(|ui| {
-                        ui.strong("Scan to connect");
-                        ui.label("Open your phone camera and scan this QR code.");
-                        ui.add_space(8.0);
-                        ui.label("Connected phones");
-                        ui.heading(self.clients.load(Ordering::Relaxed).to_string());
-                        ui.add_space(8.0);
-                        ui.hyperlink_to("Open receiver link", &self.phone_url);
+                ui.add_space(10.0);
+                egui::Frame::group(ui.style()).show(ui, |ui| {
+                    ui.heading("02  Live connection");
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.label("CONNECTED PHONES");
+                            ui.heading(egui::RichText::new(connected.to_string())
+                                .size(30.0)
+                                .color(if connected > 0 { egui::Color32::from_rgb(65, 210, 145) } else { egui::Color32::WHITE }));
+                        });
+                        ui.separator();
+                        ui.vertical(|ui| {
+                            ui.label("AUDIO PACKETS");
+                            ui.heading(egui::RichText::new(chunks.to_string()).size(25.0));
+                        });
                     });
+                    ui.add_space(4.0);
+                    ui.add(egui::ProgressBar::new(peak).desired_width(320.0)
+                        .text(format!("Input level  {:.0}%", peak * 100.0)));
+                    if chunks == 0 {
+                        ui.label(egui::RichText::new("Waiting for the audio device…").small().color(egui::Color32::GRAY));
+                    } else if peak < 0.002 {
+                        ui.label(egui::RichText::new("Capture is active. Play audio on the PC to see the meter move.")
+                            .small().color(egui::Color32::GRAY));
+                    } else {
+                        ui.label(egui::RichText::new("Audio signal detected.")
+                            .small().color(egui::Color32::from_rgb(65, 210, 145)));
+                    }
                 });
-                ui.add_space(6.0);
-                ui.label("Pairing link is temporary and protected by a random token.");
+
+                ui.add_space(10.0);
+                if connected > 0 && !self.force_show_qr {
+                    egui::Frame::group(ui.style()).show(ui, |ui| {
+                        ui.heading("03  Phone connected");
+                        ui.label("Your phone opened the receiver page. The QR code is hidden.");
+                        ui.label("On the phone, tap “Enable sound” once to start playback.");
+                        if ui.button("＋  Pair another phone").clicked() {
+                            self.force_show_qr = true;
+                        }
+                    });
+                } else {
+                    egui::Frame::group(ui.style()).show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            if let Some(texture) = &self.qr_texture {
+                                ui.image((texture.id(), egui::vec2(172.0, 172.0)));
+                            }
+                            ui.vertical(|ui| {
+                                ui.heading("03  Scan to connect");
+                                ui.label("1. Scan this QR with your phone camera.");
+                                ui.label("2. Keep both devices on the same Wi-Fi.");
+                                ui.label("3. Tap Enable sound on the phone.");
+                                ui.add_space(8.0);
+                                ui.hyperlink_to("Open receiver link", &self.phone_url);
+                                if connected > 0 && ui.button("Hide QR").clicked() {
+                                    self.force_show_qr = false;
+                                }
+                            });
+                        });
+                    });
+                }
             }
+
             ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
                 ui.separator();
-                ui.small("WiFi Sound • Keep both devices on the same trusted private Wi-Fi. Microphone access follows Windows privacy settings.");
+                ui.small("WiFi Sound V5 • Audio stays on your local network • Use a trusted private Wi-Fi network.");
             });
         });
     }
@@ -277,12 +418,13 @@ impl Drop for WifiSoundApp {
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([620.0, 470.0])
-            .with_min_inner_size([520.0, 420.0]),
+            .with_title("WiFi Sound V5")
+            .with_inner_size([700.0, 650.0])
+            .with_min_inner_size([560.0, 520.0]),
         ..Default::default()
     };
     eframe::run_native(
-        "WiFi Sound",
+        "WiFi Sound V5",
         options,
         Box::new(|cc| Ok(Box::new(WifiSoundApp::new(cc)))),
     )
@@ -295,17 +437,16 @@ async fn receiver_page() -> Html<&'static str> {
 async fn websocket_handler(
     ws: WebSocketUpgrade,
     Query(query): Query<PairQuery>,
-    ConnectInfo(address): ConnectInfo<SocketAddr>,
     State(state): State<ServerState>,
 ) -> impl IntoResponse {
     if query.token != *state.token {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    ws.on_upgrade(move |socket| handle_socket(socket, state, address))
+    ws.on_upgrade(move |socket| handle_socket(socket, state))
         .into_response()
 }
 
-async fn handle_socket(mut socket: WebSocket, state: ServerState, _address: SocketAddr) {
+async fn handle_socket(mut socket: WebSocket, state: ServerState) {
     state.clients.fetch_add(1, Ordering::Relaxed);
     let mut audio_rx = state.audio.subscribe();
     loop {
