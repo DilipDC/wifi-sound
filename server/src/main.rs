@@ -51,7 +51,7 @@ struct WifiSoundApp {
     audio_chunks: Arc<AtomicU64>,
     audio_peak_bits: Arc<AtomicU32>,
     capture_failed: Arc<AtomicBool>,
-    force_show_qr: bool,
+    show_qr: bool,
     shutdown: Option<oneshot::Sender<()>>,
     capture_stop: Option<Arc<AtomicBool>>,
     errors: Receiver<String>,
@@ -79,7 +79,7 @@ impl WifiSoundApp {
             audio_chunks: Arc::new(AtomicU64::new(0)),
             audio_peak_bits: Arc::new(AtomicU32::new(0.0f32.to_bits())),
             capture_failed: Arc::new(AtomicBool::new(false)),
-            force_show_qr: false,
+            show_qr: false,
             shutdown: None,
             capture_stop: None,
             errors,
@@ -168,7 +168,7 @@ impl WifiSoundApp {
         self.audio_chunks.store(0, Ordering::Relaxed);
         self.audio_peak_bits.store(0.0f32.to_bits(), Ordering::Relaxed);
         self.capture_failed.store(false, Ordering::Relaxed);
-        self.force_show_qr = false;
+        self.show_qr = true;
 
         let stop = Arc::new(AtomicBool::new(false));
         let capture_stop = stop.clone();
@@ -267,7 +267,7 @@ impl WifiSoundApp {
         self.running = false;
         self.phone_url.clear();
         self.qr_texture = None;
-        self.force_show_qr = false;
+        self.show_qr = false;
         self.clients.store(0, Ordering::Relaxed);
         self.audio_peak_bits.store(0.0f32.to_bits(), Ordering::Relaxed);
         self.status = "Stopped. Your phone has been disconnected.".into();
@@ -370,35 +370,34 @@ impl eframe::App for WifiSoundApp {
                 });
 
                 ui.add_space(10.0);
-                if connected > 0 && !self.force_show_qr {
-                    egui::Frame::group(ui.style()).show(ui, |ui| {
-                        ui.heading("03  Phone connected");
-                        ui.label("Your phone opened the receiver page. The QR code is hidden.");
-                        ui.label("On the phone, tap “Enable sound” once to start playback.");
-                        if ui.button("＋  Pair another phone").clicked() {
-                            self.force_show_qr = true;
-                        }
-                    });
-                } else {
-                    egui::Frame::group(ui.style()).show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            if let Some(texture) = &self.qr_texture {
-                                ui.image((texture.id(), egui::vec2(172.0, 172.0)));
+                egui::Frame::group(ui.style()).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.heading("02  Phone connection");
+                        ui.separator();
+                        ui.label(format!("{connected} connected"));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let label = if self.show_qr { "Hide QR" } else { "Show QR" };
+                            if ui.button(label).clicked() {
+                                self.show_qr = !self.show_qr;
                             }
-                            ui.vertical(|ui| {
-                                ui.heading("03  Scan to connect");
-                                ui.label("1. Scan this QR with your phone camera.");
-                                ui.label("2. Keep both devices on the same Wi-Fi.");
-                                ui.label("3. Tap Enable sound on the phone.");
-                                ui.add_space(8.0);
-                                ui.hyperlink_to("Open receiver link", &self.phone_url);
-                                if connected > 0 && ui.button("Hide QR").clicked() {
-                                    self.force_show_qr = false;
-                                }
-                            });
                         });
                     });
-                }
+                    if self.show_qr {
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            if let Some(texture) = &self.qr_texture {
+                                ui.image((texture.id(), egui::vec2(132.0, 132.0)));
+                            }
+                            ui.vertical(|ui| {
+                                ui.label("Scan with your phone camera.");
+                                ui.label("Use the same private Wi-Fi.");
+                                ui.label("Tap Enable sound on your phone.");
+                                ui.add_space(4.0);
+                                ui.hyperlink_to("Open receiver link", &self.phone_url);
+                            });
+                        });
+                    }
+                });
             }
 
             ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
@@ -419,8 +418,8 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("WiFi Sound V5")
-            .with_inner_size([700.0, 650.0])
-            .with_min_inner_size([560.0, 520.0]),
+            .with_inner_size([560.0, 500.0])
+            .with_min_inner_size([480.0, 420.0]),
         ..Default::default()
     };
     eframe::run_native(
