@@ -7,7 +7,7 @@ use axum::{
 };
 use eframe::egui;
 use flexaudio::{open, SourceKind, StreamConfig};
-use futures_util::{SinkExt, StreamExt};
+use futures_util::StreamExt;
 use qrcode::{Color as QrColor, QrCode};
 use serde::Deserialize;
 use std::{
@@ -20,7 +20,7 @@ use std::{
     thread,
     time::Duration,
 };
-use tokio::{sync::{broadcast, oneshot}, task::JoinHandle};
+use tokio::sync::{broadcast, oneshot};
 
 const PORT: u16 = 8765;
 const RECEIVER_HTML: &str = include_str!("../../receiver/index.html");
@@ -108,7 +108,8 @@ impl WifiSoundApp {
                 }
             }
         }
-        let image = egui::ColorImage::new([side, side], pixels);
+        let rgba: Vec<u8> = pixels.iter().flat_map(|pixel| pixel.to_array()).collect();
+        let image = egui::ColorImage::from_rgba_unmultiplied([side, side], &rgba);
         self.qr_texture = Some(ctx.load_texture("pairing-qr", image, egui::TextureOptions::NEAREST));
 
         let (audio_tx, _) = broadcast::channel::<Vec<u8>>(32);
