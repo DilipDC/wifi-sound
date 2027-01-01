@@ -40,11 +40,17 @@ struct PairQuery {
     token: String,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CaptureSource {
+    System,
+    Microphone,
+    Both,
+}
+
 struct WifiSoundApp {
     runtime: tokio::runtime::Runtime,
     running: bool,
-    include_system: bool,
-    include_mic: bool,
+    source: CaptureSource,
     mic_devices: Vec<DeviceInfo>,
     mic_device_id: Option<String>,
     mic_devices_error: Option<String>,
@@ -81,6 +87,7 @@ impl WifiSoundApp {
                 let selected = microphones
                     .iter()
                     .find(|device| device.is_default)
+                    .or_else(|| microphones.first())
                     .map(|device| device.id.clone());
                 (microphones, selected, None)
             }
@@ -90,8 +97,7 @@ impl WifiSoundApp {
         Self {
             runtime,
             running: false,
-            include_system: true,
-            include_mic: false,
+            source: CaptureSource::System,
             mic_devices,
             mic_device_id,
             mic_devices_error,
@@ -123,6 +129,7 @@ impl WifiSoundApp {
                     .filter(|id| self.mic_devices.iter().any(|device| &device.id == id))
                     .or_else(|| self.mic_devices.iter()
                         .find(|device| device.is_default)
+                        .or_else(|| self.mic_devices.first())
                         .map(|device| device.id.clone()));
                 self.mic_devices_error = None;
             }
@@ -136,8 +143,10 @@ impl WifiSoundApp {
         if self.running {
             return;
         }
-        if !self.include_system && !self.include_mic {
-            self.status = "Choose PC audio or microphone first.".into();
+        let include_system = matches!(self.source, CaptureSource::System | CaptureSource::Both);
+        let include_mic = matches!(self.source, CaptureSource::Microphone | CaptureSource::Both);
+        if include_mic && self.mic_device_id.is_none() {
+            self.status = "No microphone found. Connect a microphone and refresh the device list.".into();
             return;
         }
 
@@ -219,8 +228,6 @@ impl WifiSoundApp {
         let capture_stop = stop.clone();
         let capture_sender = audio_tx;
         let error_tx = self.error_tx.clone();
-        let include_system = self.include_system;
-        let include_mic = self.include_mic;
         let mic_device_id = self.mic_device_id.clone();
         let chunks_counter = self.audio_chunks.clone();
         let peak_bits = self.audio_peak_bits.clone();
@@ -413,20 +420,22 @@ impl eframe::App for WifiSoundApp {
                 ui.heading("01  Audio sources");
                 ui.add_space(4.0);
                 ui.add_enabled_ui(!self.running, |ui| {
-                    ui.checkbox(&mut self.include_system, "PC system audio");
-                    ui.checkbox(&mut self.include_mic, "Microphone");
+                    ui.horizontal_wrapped(|ui| {
+                        ui.radio_value(&mut self.source, CaptureSource::System, "PC audio");
+                        ui.radio_value(&mut self.source, CaptureSource::Microphone, "Microphone");
+                        ui.radio_value(&mut self.source, CaptureSource::Both, "Both");
+                    });
                 });
-                if self.include_mic {
+                if matches!(self.source, CaptureSource::Microphone | CaptureSource::Both) {
                     ui.horizontal(|ui| {
                         ui.label("Microphone input");
                         let selected_name = self.mic_device_id.as_ref()
                             .and_then(|id| self.mic_devices.iter().find(|device| &device.id == id))
                             .map(|device| if device.name.is_empty() { "Microphone device".to_string() } else { device.name.clone() })
-                            .unwrap_or_else(|| "Default microphone".to_string());
+                            .unwrap_or_else(|| "No microphone found".to_string());
                         egui::ComboBox::from_id_salt("wifi-sound-microphone")
                             .selected_text(selected_name)
                             .show_ui(ui, |ui| {
-                                ui.selectable_value(&mut self.mic_device_id, None, "Default microphone");
                                 for device in &self.mic_devices {
                                     let label = if device.is_default {
                                         format!("{} (default)", device.name)
@@ -440,6 +449,10 @@ impl eframe::App for WifiSoundApp {
                             self.refresh_microphones();
                         }
                     });
+                    if self.mic_devices.is_empty() {
+                        ui.label(egui::RichText::new("No input devices detected. Connect a microphone and press refresh.")
+                            .small().color(egui::Color32::YELLOW));
+                    }
                     if let Some(error) = &self.mic_devices_error {
                         ui.label(egui::RichText::new(format!("Microphone list unavailable: {error}"))
                             .small().color(egui::Color32::YELLOW));
