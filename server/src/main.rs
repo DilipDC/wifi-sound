@@ -128,57 +128,72 @@ impl WifiSoundApp {
             .build()
             .expect("Could not create background runtime");
 
-        let (mic_devices, mic_device_id, mic_devices_error) = match devices() {
-            Ok(all_devices) => {
-                let microphones = usable_microphones(all_devices);
-                let selected = microphones
-                    .iter()
-                    .find(|device| device.is_default)
-                    .or_else(|| microphones.first())
-                    .map(|device| device.id.clone());
-                (microphones, selected, None)
-            }
-            Err(error) => (Vec::new(), None, Some(error.to_string())),
-        };
+        // flexaudio initializes its Windows WASAPI COM keeper here. The same
+        // CPAL host is then safe to use for the output-device list.
+        let _ = flexaudio::devices();
+        let (playback_devices, playback_device_name, playback_devices_error) =
+            match audio_output::list_playback_devices() {
+                Ok(devices) => {
+                    let selected = devices
+                        .iter()
+                        .find(|device| device.name.contains("CABLE Input"))
+                        .or_else(|| devices.iter().find(|device| device.is_default))
+                        .or_else(|| devices.first())
+                        .map(|device| device.name.clone());
+                    (devices, selected, None)
+                }
+                Err(error) => (Vec::new(), None, Some(error)),
+            };
 
         Self {
             runtime,
             running: false,
             source: CaptureSource::System,
-            mic_devices,
-            mic_device_id,
-            mic_devices_error,
+            playback_devices,
+            playback_device_name,
+            playback_devices_error,
             phone_url: String::new(),
+            ca_url: String::new(),
+            ca_fingerprint: String::new(),
             qr_texture: None,
+            ca_qr_texture: None,
             clients: Arc::new(AtomicUsize::new(0)),
             audio_chunks: Arc::new(AtomicU64::new(0)),
             audio_peak_bits: Arc::new(AtomicU32::new(0.0f32.to_bits())),
+            phone_mic_clients: Arc::new(AtomicUsize::new(0)),
+            phone_mic_packets: Arc::new(AtomicU64::new(0)),
+            phone_mic_peak_bits: Arc::new(AtomicU32::new(0.0f32.to_bits())),
+            phone_mic_ready: Arc::new(AtomicBool::new(false)),
             capture_failed: Arc::new(AtomicBool::new(false)),
             show_qr: false,
             last_clients: 0,
             shutdown: None,
             capture_stop: None,
+            phone_mic_stop: None,
+            phone_mic_thread: None,
             errors,
             error_tx,
-            status: "Ready. Select audio sources, then press Start.".into(),
+            status: "Ready. Choose PC audio, phone microphone, or both.".into(),
         }
     }
 
-    fn refresh_microphones(&mut self) {
-        let previous = self.mic_device_id.clone();
-        match devices() {
-            Ok(all_devices) => {
-                self.mic_devices = usable_microphones(all_devices);
-                self.mic_device_id = previous
-                    .filter(|id| self.mic_devices.iter().any(|device| &device.id == id))
-                    .or_else(|| self.mic_devices.iter()
-                        .find(|device| device.is_default)
-                        .or_else(|| self.mic_devices.first())
-                        .map(|device| device.id.clone()));
-                self.mic_devices_error = None;
+    fn refresh_playback_devices(&mut self) {
+        let previous = self.playback_device_name.clone();
+        match audio_output::list_playback_devices() {
+            Ok(devices) => {
+                self.playback_devices = devices;
+                self.playback_device_name = previous
+                    .filter(|name| self.playback_devices.iter().any(|device| &device.name == name))
+                    .or_else(|| self.playback_devices
+                        .iter()
+                        .find(|device| device.name.contains("CABLE Input"))
+                        .or_else(|| self.playback_devices.iter().find(|device| device.is_default))
+                        .or_else(|| self.playback_devices.first())
+                        .map(|device| device.name.clone()));
+                self.playback_devices_error = None;
             }
             Err(error) => {
-                self.mic_devices_error = Some(error.to_string());
+                self.playback_devices_error = Some(error);
             }
         }
     }
@@ -187,257 +202,376 @@ impl WifiSoundApp {
         if self.running {
             return;
         }
-        let microphone_missing = self.mic_device_id.is_none();
-        let waiting_for_mic = self.source == CaptureSource::Microphone && microphone_missing;
-        let fallback_to_system = self.source == CaptureSource::Both && microphone_missing;
 
-        // Both means "use both when available". If no microphone exists, keep
-        // system audio alive so the QR and PC audio still work.
-        let (include_system, include_mic) = match self.source {
-            CaptureSource::System => (true, false),
-            CaptureSource::Microphone => (false, !microphone_missing),
-            CaptureSource::Both => (true, !microphone_missing),
-        };
+        let include_system = matches!(self.source, CaptureSource::System | CaptureSource::Both);
+        let include_phone_mic = matches!(
+            self.source,
+            CaptureSource::PhoneMicrophone | CaptureSource::Both
+        );
 
         let ip = match local_ip_address::local_ip() {
-            Ok(ip) => ip.to_string(),
+            Ok(ip) => ip,
             Err(error) => {
                 self.status = format!("Could not find your Wi-Fi address: {error}");
                 return;
             }
         };
-        let host = if ip.contains(':') { format!("[{ip}]") } else { ip };
-        let token = uuid::Uuid::new_v4().simple().to_string();
-        let url = format!("http://{host}:{PORT}/?token={token}");
+        let host = if ip.to_string().contains(':') {
+            format!("[{ip}]")
+        } else {
+            ip.to_string()
+        };
 
-        let code = match QrCode::new(url.as_bytes()) {
-            Ok(code) => code,
+        let tls = match local_tls::create_server_certificate(ip) {
+            Ok(material) => material,
             Err(error) => {
-                self.status = format!("Could not create pairing QR: {error}");
+                self.status = format!("Could not prepare secure phone connection: {error}");
                 return;
             }
         };
-        let side = code.width() + 8;
-        let mut pixels = vec![egui::Color32::WHITE; side * side];
-        for y in 0..code.width() {
-            for x in 0..code.width() {
-                if code[(x, y)] == QrColor::Dark {
-                    pixels[(y + 4) * side + (x + 4)] = egui::Color32::BLACK;
-                }
+        let ca_fingerprint = certificate_fingerprint(&tls.ca_pem);
+        let token = uuid::Uuid::new_v4().simple().to_string();
+        let url = format!("https://{host}:{TLS_PORT}/?token={token}");
+        let ca_url = format!("http://{host}:{PORT}/ca.crt");
+
+        let main_qr = match qr_texture(ctx, &url, "wifi-sound-receiver-qr") {
+            Ok(texture) => texture,
+            Err(error) => {
+                self.status = error;
+                return;
             }
-        }
-        let rgba: Vec<u8> = pixels.iter().flat_map(|pixel| pixel.to_array()).collect();
-        let image = egui::ColorImage::from_rgba_unmultiplied([side, side], &rgba);
-        self.qr_texture = Some(ctx.load_texture(
-            "wifi-sound-pairing",
-            image,
-            egui::TextureOptions::NEAREST,
-        ));
-
-        let (audio_tx, _) = broadcast::channel::<Vec<u8>>(64);
-        let state = ServerState {
-            audio: audio_tx.clone(),
-            clients: self.clients.clone(),
-            token: Arc::new(token),
         };
-        let app = Router::new()
-            .route("/", get(receiver_page))
-            .route("/ws", get(websocket_handler))
-            .with_state(state);
+        let cert_qr = match qr_texture(ctx, &ca_url, "wifi-sound-certificate-qr") {
+            Ok(texture) => texture,
+            Err(error) => {
+                self.status = error;
+                return;
+            }
+        };
 
-        let listener = match self.runtime.block_on(
-            tokio::net::TcpListener::bind(("0.0.0.0", PORT))
+        let tls_config = match self.runtime.block_on(
+            axum_server::tls_rustls::RustlsConfig::from_pem(
+                tls.server_cert_pem.into_bytes(),
+                tls.server_key_pem.into_bytes(),
+            ),
+        ) {
+            Ok(config) => config,
+            Err(error) => {
+                self.status = format!("Could not prepare HTTPS: {error}");
+                return;
+            }
+        };
+
+        let http_listener = match self.runtime.block_on(
+            tokio::net::TcpListener::bind(("0.0.0.0", PORT)),
         ) {
             Ok(listener) => listener,
             Err(error) => {
-                self.status = format!("Could not open local port {PORT}: {error}");
-                self.qr_texture = None;
+                self.status = format!("Could not open certificate port {PORT}: {error}");
+                return;
+            }
+        };
+        let tls_listener = match std::net::TcpListener::bind(("0.0.0.0", TLS_PORT)) {
+            Ok(listener) => listener,
+            Err(error) => {
+                self.status = format!("Could not open secure audio port {TLS_PORT}: {error}");
+                return;
+            }
+        };
+        if let Err(error) = tls_listener.set_nonblocking(true) {
+            self.status = format!("Could not prepare secure audio port: {error}");
+            return;
+        }
+        let tls_server = match axum_server::from_tcp_rustls(tls_listener, tls_config) {
+            Ok(server) => server,
+            Err(error) => {
+                self.status = format!("Could not prepare HTTPS listener: {error}");
                 return;
             }
         };
 
-        let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+        let (audio_tx, _) = broadcast::channel::<Vec<u8>>(64);
+        let (phone_mic_audio_tx, phone_mic_audio_rx) = mpsc::sync_channel::<Vec<f32>>(24);
+        let phone_mic_ready = Arc::new(AtomicBool::new(false));
+        let phone_mic_clients = self.phone_mic_clients.clone();
+        let phone_mic_packets = self.phone_mic_packets.clone();
+        let phone_mic_peak_bits = self.phone_mic_peak_bits.clone();
+
+        let state = ServerState {
+            audio: audio_tx.clone(),
+            clients: self.clients.clone(),
+            phone_mic_clients,
+            phone_mic_packets,
+            phone_mic_peak_bits,
+            phone_mic_audio: phone_mic_audio_tx,
+            phone_mic_ready: phone_mic_ready.clone(),
+            token: Arc::new(token),
+        };
+        let tls_app = Router::new()
+            .route("/", get(receiver_page))
+            .route("/ws", get(websocket_handler))
+            .route("/mic", get(phone_mic_websocket_handler))
+            .with_state(state);
+        let bootstrap_state = BootstrapState {
+            ca_pem: Arc::new(tls.ca_pem.into_bytes()),
+            ca_fingerprint: Arc::new(ca_fingerprint.clone()),
+        };
+        let bootstrap_app = Router::new()
+            .route("/", get(bootstrap_page))
+            .route("/ca.crt", get(ca_certificate))
+            .with_state(bootstrap_state);
+
+        let (shutdown_tx, _) = broadcast::channel::<()>(2);
+        let mut http_shutdown = shutdown_tx.subscribe();
+        let http_error_tx = self.error_tx.clone();
         self.runtime.spawn(async move {
-            let server = axum::serve(
-                listener,
-                app.into_make_service_with_connect_info::<SocketAddr>(),
-            );
-            let _ = server.with_graceful_shutdown(async {
-                let _ = shutdown_rx.await;
-            }).await;
+            let graceful = async move {
+                let _ = http_shutdown.recv().await;
+            };
+            if let Err(error) = axum::serve(http_listener, bootstrap_app)
+                .with_graceful_shutdown(graceful)
+                .await
+            {
+                let _ = http_error_tx.send(format!("Certificate service stopped: {error}"));
+            }
+        });
+
+        let tls_handle = axum_server::Handle::new();
+        let server_handle = tls_handle.clone();
+        let mut tls_shutdown = shutdown_tx.subscribe();
+        let tls_error_tx = self.error_tx.clone();
+        let tls_future = tls_server
+            .handle(server_handle.clone())
+            .serve(tls_app.into_make_service());
+        self.runtime.spawn(async move {
+            let mut server = Box::pin(tls_future);
+            tokio::select! {
+                result = &mut server => {
+                    if let Err(error) = result {
+                        let _ = tls_error_tx.send(format!("Secure audio server stopped: {error}"));
+                    }
+                }
+                _ = tls_shutdown.recv() => {
+                    server_handle.graceful_shutdown(Some(Duration::from_secs(2)));
+                    if let Err(error) = server.await {
+                        let _ = tls_error_tx.send(format!("Secure audio server stopped: {error}"));
+                    }
+                }
+            }
         });
 
         self.audio_chunks.store(0, Ordering::Relaxed);
         self.audio_peak_bits.store(0.0f32.to_bits(), Ordering::Relaxed);
+        self.phone_mic_packets.store(0, Ordering::Relaxed);
+        self.phone_mic_peak_bits.store(0.0f32.to_bits(), Ordering::Relaxed);
+        self.phone_mic_ready.store(false, Ordering::Relaxed);
         self.capture_failed.store(false, Ordering::Relaxed);
         self.show_qr = true;
         self.last_clients = 0;
 
-        let stop = Arc::new(AtomicBool::new(false));
-        let capture_stop = stop.clone();
-        let capture_sender = audio_tx;
-        let error_tx = self.error_tx.clone();
-        // The default device is selected in the UI like any other microphone, but
-        // is opened through CPAL's native default-input path. This avoids ambiguous
-        // name-based IDs on Windows and never adds a separate "Default microphone" option.
-        let mic_device_id = self.mic_device_id.as_ref().and_then(|selected_id| {
-            self.mic_devices
-                .iter()
-                .find(|device| &device.id == selected_id && !device.is_default)
-                .map(|device| device.id.clone())
-        });
-        let chunks_counter = self.audio_chunks.clone();
-        let peak_bits = self.audio_peak_bits.clone();
-        let capture_failed = self.capture_failed.clone();
+        let mut mic_status = "Phone microphone route is off.".to_string();
+        let mut mic_output_stop = None;
+        let mut mic_output_thread = None;
 
-        let spawn_result = thread::Builder::new()
-            .name("wifi-sound-capture".into())
-            .spawn(move || {
-                let kind = match (include_system, include_mic) {
-                    (true, true) => SourceKind::Mix,
-                    (true, false) => SourceKind::SystemLoopback,
-                    (false, true) => SourceKind::Mic,
-                    (false, false) => {
-                        let _ = error_tx.send(
-                            "QR ready, but no microphone was detected. Connect a microphone, stop, refresh the device list, and start again.".into()
+        if include_phone_mic {
+            if let Some(device_name) = self.playback_device_name.clone() {
+                let stop = Arc::new(AtomicBool::new(false));
+                let worker_stop = stop.clone();
+                let error_tx = self.error_tx.clone();
+                let (ready_tx, ready_rx) = mpsc::sync_channel(1);
+                let output_thread = thread::Builder::new()
+                    .name("wifi-sound-phone-mic-output".into())
+                    .spawn(move || {
+                        audio_output::run_phone_mic_output(
+                            device_name,
+                            phone_mic_audio_rx,
+                            worker_stop,
+                            error_tx,
+                            ready_tx,
                         );
-                        while !capture_stop.load(Ordering::Relaxed) {
-                            thread::sleep(Duration::from_millis(50));
-                        }
-                        return;
-                    }
-                };
-                let mut config = StreamConfig {
-                    kind,
-                    output: OutputFormat { sample_rate: 48_000, channels: 2 },
-                    ..Default::default()
-                };
-                match kind {
-                    SourceKind::Mic => config.device_id = mic_device_id,
-                    SourceKind::Mix => config.mix_mic_device_id = mic_device_id,
-                    _ => {}
-                }
+                    });
 
-                let mut stream = match open(config) {
-                    Ok(stream) => stream,
+                match output_thread {
+                    Ok(handle) => match ready_rx.recv_timeout(Duration::from_secs(10)) {
+                        Ok(Ok(())) => {
+                            self.phone_mic_ready.store(true, Ordering::Relaxed);
+                            mic_status = "Phone microphone output is ready.".into();
+                            mic_output_stop = Some(stop);
+                            mic_output_thread = Some(handle);
+                        }
+                        Ok(Err(error)) => {
+                            stop.store(true, Ordering::Relaxed);
+                            let _ = handle.join();
+                            mic_status = format!("Phone microphone route failed: {error}");
+                        }
+                        Err(error) => {
+                            stop.store(true, Ordering::Relaxed);
+                            let _ = handle.join();
+                            mic_status = format!("Phone microphone route did not start: {error}");
+                        }
+                    },
                     Err(error) => {
+                        mic_status = format!("Could not start phone microphone output: {error}");
+                    }
+                }
+            } else {
+                drop(phone_mic_audio_rx);
+                mic_status = "No Windows playback device found. Install a virtual audio cable, refresh devices, and select CABLE Input.".into();
+            }
+        } else {
+            drop(phone_mic_audio_rx);
+        }
+
+        let mut capture_stop = None;
+        if include_system {
+            let stop = Arc::new(AtomicBool::new(false));
+            let worker_stop = stop.clone();
+            let capture_sender = audio_tx;
+            let error_tx = self.error_tx.clone();
+            let chunks_counter = self.audio_chunks.clone();
+            let peak_bits = self.audio_peak_bits.clone();
+            let capture_failed = self.capture_failed.clone();
+
+            let spawn_result = thread::Builder::new()
+                .name("wifi-sound-system-capture".into())
+                .spawn(move || {
+                    let config = StreamConfig {
+                        kind: SourceKind::SystemLoopback,
+                        output: OutputFormat { sample_rate: 48_000, channels: 2 },
+                        ..Default::default()
+                    };
+                    let mut stream = match open(config) {
+                        Ok(stream) => stream,
+                        Err(error) => {
+                            capture_failed.store(true, Ordering::Relaxed);
+                            let _ = error_tx.send(format!("FATAL: PC audio capture could not open: {error}"));
+                            return;
+                        }
+                    };
+                    if let Err(error) = stream.start() {
                         capture_failed.store(true, Ordering::Relaxed);
-                        let _ = error_tx.send(format!("FATAL: Audio capture could not open: {error}"));
+                        let _ = error_tx.send(format!("FATAL: PC audio capture could not start: {error}"));
                         return;
                     }
-                };
-                if let Err(error) = stream.start() {
-                    capture_failed.store(true, Ordering::Relaxed);
-                    let _ = error_tx.send(format!("FATAL: Audio capture could not start: {error}"));
+                    let _ = error_tx.send("PC audio capture is running.".into());
+
+                    while !worker_stop.load(Ordering::Relaxed) {
+                        let mut received_chunk = false;
+                        while let Some(chunk) = stream.poll_chunk() {
+                            received_chunk = true;
+                            peak_bits.store(chunk.peak.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+                            chunks_counter.fetch_add(1, Ordering::Relaxed);
+
+                            let mut bytes = Vec::with_capacity(chunk.data.len() * 4);
+                            for sample in chunk.data {
+                                bytes.extend_from_slice(&sample.clamp(-1.0, 1.0).to_le_bytes());
+                            }
+                            let _ = capture_sender.send(bytes);
+                        }
+
+                        while let Some(event) = stream.poll_event() {
+                            match event {
+                                Event::PermissionDenied { permission, detail } => {
+                                    capture_failed.store(true, Ordering::Relaxed);
+                                    let _ = error_tx.send(format!("FATAL: {permission} permission denied: {detail}"));
+                                    break;
+                                }
+                                Event::TerminalError { error } => {
+                                    capture_failed.store(true, Ordering::Relaxed);
+                                    let _ = error_tx.send(format!("FATAL: PC audio capture stopped: {error}"));
+                                    break;
+                                }
+                                Event::Error(detail) => {
+                                    capture_failed.store(true, Ordering::Relaxed);
+                                    let _ = error_tx.send(format!("FATAL: PC audio capture error: {detail}"));
+                                    break;
+                                }
+                                Event::DeviceLost => {
+                                    let _ = error_tx.send("PC audio output device was disconnected.".into());
+                                }
+                                Event::StreamStalled => {
+                                    let _ = error_tx.send("PC audio stream is waiting for output.".into());
+                                }
+                                Event::SilenceWhileSourceActive { detail } => {
+                                    let _ = error_tx.send(format!("PC audio diagnostic: {detail}"));
+                                }
+                                Event::RecoverableError { error } => {
+                                    let _ = error_tx.send(format!("PC audio warning: {error}"));
+                                }
+                                Event::PermissionPending { permission, detail } => {
+                                    let _ = error_tx.send(format!("PC audio permission pending: {permission}: {detail}"));
+                                }
+                                _ => {}
+                            }
+                        }
+
+                        if !received_chunk {
+                            thread::sleep(Duration::from_millis(2));
+                        }
+                    }
+                    stream.stop();
+                });
+
+            match spawn_result {
+                Ok(_) => capture_stop = Some(stop),
+                Err(error) => {
+                    let _ = shutdown_tx.send(());
+                    if let Some(flag) = mic_output_stop.as_ref() {
+                        flag.store(true, Ordering::Relaxed);
+                    }
+                    self.status = format!("Could not start PC audio capture: {error}");
                     return;
                 }
-                let startup_message = if fallback_to_system {
-                    "No microphone detected. Streaming PC audio only; connect a microphone and restart to use Both."
-                } else if waiting_for_mic {
-                    "QR ready. No microphone detected; connect one, stop, refresh, and start again."
-                } else {
-                    "Audio capture is running. Play a sound to test the level."
-                };
-                let _ = error_tx.send(startup_message.into());
-
-                while !capture_stop.load(Ordering::Relaxed) {
-                    let mut received_chunk = false;
-                    while let Some(chunk) = stream.poll_chunk() {
-                        received_chunk = true;
-                        peak_bits.store(chunk.peak.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
-                        chunks_counter.fetch_add(1, Ordering::Relaxed);
-
-                        let mut bytes = Vec::with_capacity(chunk.data.len() * 4);
-                        for sample in chunk.data {
-                            bytes.extend_from_slice(&sample.clamp(-1.0, 1.0).to_le_bytes());
-                        }
-                        let _ = capture_sender.send(bytes);
-                    }
-
-                    while let Some(event) = stream.poll_event() {
-                        match event {
-                            Event::PermissionDenied { permission, detail } => {
-                                capture_failed.store(true, Ordering::Relaxed);
-                                let _ = error_tx.send(format!(
-                                    "FATAL: {permission} permission denied: {detail}"
-                                ));
-                                break;
-                            }
-                            Event::TerminalError { error } => {
-                                capture_failed.store(true, Ordering::Relaxed);
-                                let _ = error_tx.send(format!(
-                                    "FATAL: Audio capture stopped: {error}"
-                                ));
-                                break;
-                            }
-                            Event::Error(detail) => {
-                                capture_failed.store(true, Ordering::Relaxed);
-                                let _ = error_tx.send(format!(
-                                    "FATAL: Audio capture error: {detail}"
-                                ));
-                                break;
-                            }
-                            Event::DeviceLost => {
-                                let _ = error_tx.send(
-                                    "Audio diagnostic: The selected input device was disconnected. Reconnect it and restart capture.".into()
-                                );
-                            }
-                            Event::StreamStalled => {
-                                let _ = error_tx.send(
-                                    "Audio diagnostic: No audio is arriving from the selected input. Check the microphone and Windows input settings.".into()
-                                );
-                            }
-                            Event::SilenceWhileSourceActive { detail } => {
-                                let _ = error_tx.send(format!("Audio diagnostic: {detail}"));
-                            }
-                            Event::RecoverableError { error } => {
-                                let _ = error_tx.send(format!("Audio warning: {error}"));
-                            }
-                            Event::PermissionPending { permission, detail } => {
-                                let _ = error_tx.send(format!(
-                                    "Audio warning: {permission} permission pending: {detail}"
-                                ));
-                            }
-                            _ => {}
-                        }
-                    }
-
-                    if !received_chunk {
-                        thread::sleep(Duration::from_millis(2));
-                    }
-                }
-                stream.stop();
-            });
-
-        if let Err(error) = spawn_result {
-            let _ = shutdown_tx.send(());
-            self.status = format!("Could not start audio worker: {error}");
-            self.qr_texture = None;
-            return;
+            }
         }
 
         self.shutdown = Some(shutdown_tx);
-        self.capture_stop = Some(stop);
+        self.capture_stop = capture_stop;
+        self.phone_mic_stop = mic_output_stop;
+        self.phone_mic_thread = mic_output_thread;
         self.phone_url = url;
+        self.ca_url = ca_url;
+        self.ca_fingerprint = ca_fingerprint;
+        self.qr_texture = Some(main_qr);
+        self.ca_qr_texture = Some(cert_qr);
         self.running = true;
-        self.status = "Starting audio. Scan the QR code with your phone.".into();
+
+        self.status = if include_phone_mic {
+            mic_status
+        } else if include_system {
+            "PC sound is being shared with your phone.".into()
+        } else {
+            "Secure phone connection is ready. Start the phone microphone on your phone.".into()
+        };
     }
 
     fn stop(&mut self) {
-        if let Some(flag) = self.capture_stop.take() {
-            flag.store(true, Ordering::Relaxed);
-        }
         if let Some(shutdown) = self.shutdown.take() {
             let _ = shutdown.send(());
         }
+        if let Some(flag) = self.capture_stop.take() {
+            flag.store(true, Ordering::Relaxed);
+        }
+        if let Some(flag) = self.phone_mic_stop.take() {
+            flag.store(true, Ordering::Relaxed);
+        }
+        if let Some(worker) = self.phone_mic_thread.take() {
+            let _ = worker.join();
+        }
+        self.phone_mic_ready.store(false, Ordering::Relaxed);
         self.running = false;
         self.phone_url.clear();
+        self.ca_url.clear();
+        self.ca_fingerprint.clear();
         self.qr_texture = None;
+        self.ca_qr_texture = None;
         self.show_qr = false;
         self.last_clients = 0;
         self.clients.store(0, Ordering::Relaxed);
+        self.phone_mic_clients.store(0, Ordering::Relaxed);
         self.audio_peak_bits.store(0.0f32.to_bits(), Ordering::Relaxed);
-        self.status = "Stopped. Your phone has been disconnected.".into();
+        self.phone_mic_peak_bits.store(0.0f32.to_bits(), Ordering::Relaxed);
+        self.status = "Stopped. Phone connections have been closed.".into();
     }
 }
 
