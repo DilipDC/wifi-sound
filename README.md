@@ -74,9 +74,9 @@ The release binary is built with size optimization, link-time optimization and s
 - [x] WebSocket audio transport
 - [x] Android browser playback and volume control
 - [x] Windows x64 CI executable
-- [ ] Small native Windows desktop app instead of a terminal window
-- [ ] Start / stop controls and visible permission / firewall guidance
-- [ ] QR code for phone pairing
+- [x] Small native Windows desktop app instead of a terminal window
+- [x] Start / stop controls and visible sharing choices
+- [x] QR code for phone pairing
 - [ ] Connected-device list and disconnect controls
 - [ ] Optional run-in-background mode and Windows notification-area (tray) menu
 - [x] Android front/rear camera stream to Windows browser preview
@@ -84,7 +84,7 @@ The release binary is built with size optimization, link-time optimization and s
 - [ ] Opus low-bitrate streaming
 - [ ] Pairing PIN / authentication
 - [ ] Measure RAM, CPU, latency and audio quality on real hardware
-- [ ] Permanent release download and installer
+- [x] Single EXE release asset (installer/shortcut flow in alpha)
 
 ## 🤝 Contributing
 
