@@ -19,6 +19,8 @@ use std::{
     time::Duration,
 };
 use tokio::sync::broadcast;
+use std::sync::atomic::{AtomicBool, Ordering};
+mod desktop;
 
 const HTTP_PORT: u16 = 8765;
 const HTTPS_PORT: u16 = 8766;
@@ -31,6 +33,9 @@ struct AppState {
     mic_queue: MicQueue,
     certificate_pem: Arc<Vec<u8>>,
     camera_tx: broadcast::Sender<Vec<u8>>,
+    audio_enabled: Arc<AtomicBool>,
+    mic_enabled: Arc<AtomicBool>,
+    camera_enabled: Arc<AtomicBool>,
 }
 
 #[tokio::main]
@@ -47,8 +52,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mic_queue = Arc::new(Mutex::new(VecDeque::<f32>::with_capacity(96_000)));
     let (camera_tx, _) = broadcast::channel::<Vec<u8>>(4);
 
-    start_capture(audio_tx.clone());
-    let _mic_stream = start_virtual_microphone(mic_queue.clone());
+    let audio_enabled = Arc::new(AtomicBool::new(false));
+    let mic_enabled = Arc::new(AtomicBool::new(false));
+    let camera_enabled = Arc::new(AtomicBool::new(false));
+    start_capture(audio_tx.clone(), audio_enabled.clone());
+    let _mic_stream = start_virtual_microphone(mic_queue.clone(), mic_enabled.clone());
 
     // Select VB-CABLE as the Windows default recording endpoint so applications
     // that use the system default microphone receive the phone audio.
@@ -59,6 +67,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         mic_queue,
         certificate_pem: Arc::new(certificate_pem.clone()),
         camera_tx,
+        audio_enabled: audio_enabled.clone(),
+        mic_enabled: mic_enabled.clone(),
+        camera_enabled: camera_enabled.clone(),
     };
     let app = Router::new()
         .route("/", get(receiver_page))
@@ -86,13 +97,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("  Camera stream: open the same HTTPS address on Android and tap Start camera.");
     println!("  Note: camera preview is available in a browser; a signed Windows virtual-camera driver is not included.");
     println!("  Keep both devices on the same private Wi-Fi network.");
-    println!("  Press Ctrl+C to stop.");
+    println!("  Use the WiFi Sound desktop app to control sharing.");
     println!();
 
-    tokio::try_join!(
-        axum::serve(http_listener, app.clone()),
-        axum_server::bind_rustls(https_addr, tls_config).serve(app.into_make_service()),
-    )?;
+    tokio::spawn(async move { if let Err(error) = axum::serve(http_listener, app.clone()).await { eprintln!("HTTP server stopped: {error}"); } });
+    tokio::spawn(async move { if let Err(error) = axum_server::bind_rustls(https_addr, tls_config).serve(app.into_make_service()).await { eprintln!("HTTPS server stopped: {error}"); } });
+    let installed = std::env::current_exe().ok().map(|p| p.to_string_lossy().to_lowercase().contains("\\programs\\wifi sound")).unwrap_or(false);
+    let options = eframe::NativeOptions { viewport: eframe::egui::ViewportBuilder::default().with_inner_size([660.0, 560.0]).with_min_inner_size([600.0, 520.0]).with_title("WiFi Sound"), ..Default::default() };
+    eframe::run_native("WiFi Sound", options, Box::new(move |_cc| Ok(Box::new(desktop::DesktopApp::new(ip.to_string(), https_url, audio_enabled, mic_enabled, camera_enabled, installed)))))?;
     Ok(())
 }
 
@@ -185,7 +197,7 @@ fn set_default_windows_microphone() {
     eprintln!("Automatic default-microphone selection is supported on Windows only.");
 }
 
-fn start_virtual_microphone(queue: MicQueue) -> Option<Stream> {
+fn start_virtual_microphone(queue: MicQueue, enabled: Arc<AtomicBool>) -> Option<Stream> {
     let host = cpal::default_host();
     let devices = match host.output_devices() {
         Ok(devices) => devices,
@@ -233,6 +245,7 @@ fn start_virtual_microphone(queue: MicQueue) -> Option<Stream> {
     let stream = match device.build_output_stream(
         &config,
         move |output: &mut [f32], _| {
+            if !enabled.load(Ordering::Relaxed) { output.fill(0.0); return; }
             let mut samples = match queue.lock() {
                 Ok(samples) => samples,
                 Err(_) => {
@@ -266,7 +279,7 @@ fn start_virtual_microphone(queue: MicQueue) -> Option<Stream> {
     Some(stream)
 }
 
-fn start_capture(sender: broadcast::Sender<Vec<u8>>) {
+fn start_capture(sender: broadcast::Sender<Vec<u8>>, enabled: Arc<AtomicBool>) {
     thread::Builder::new()
         .name("wifi-sound-capture".into())
         .spawn(move || {
@@ -292,6 +305,7 @@ fn start_capture(sender: broadcast::Sender<Vec<u8>>) {
             println!("System audio capture started (48 kHz stereo).");
 
             loop {
+                if !enabled.load(Ordering::Relaxed) { thread::sleep(Duration::from_millis(20)); continue; }
                 if let Some(chunk) = stream.poll_chunk() {
                     let mut bytes = Vec::with_capacity(chunk.data.len() * 4);
                     for sample in chunk.data {
@@ -322,6 +336,7 @@ async fn microphone_websocket_handler(
     ws: WebSocketUpgrade,
     axum::extract::State(state): axum::extract::State<AppState>,
 ) -> impl axum::response::IntoResponse {
+    if !state.mic_enabled.load(Ordering::Relaxed) { return (axum::http::StatusCode::FORBIDDEN, "Microphone sharing is disabled in WiFi Sound.").into_response(); }
     ws.on_upgrade(move |socket| handle_microphone_socket(socket, state.mic_queue))
 }
 
@@ -391,6 +406,7 @@ async fn camera_websocket_handler(
     axum::extract::State(state): axum::extract::State<AppState>,
 ) -> impl axum::response::IntoResponse {
     let viewer = params.get("view").map(String::as_str) == Some("1");
+    if !viewer && !state.camera_enabled.load(Ordering::Relaxed) { return (axum::http::StatusCode::FORBIDDEN, "Camera sharing is disabled in WiFi Sound.").into_response(); }
     if viewer {
         ws.on_upgrade(move |socket| handle_camera_viewer(socket, state.camera_tx.subscribe()))
     } else {
