@@ -10,7 +10,7 @@ on:
     types: [published]
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-windows:
@@ -68,23 +68,23 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item server/target/x86_64-pc-windows-msvc/release/wifi-sound.exe dist/wifi-sound.exe
-          Copy-Item README.md dist/README.txt
           $hash = (Get-FileHash dist/wifi-sound.exe -Algorithm SHA256).Hash.ToLower()
           "$hash  wifi-sound.exe" | Set-Content dist/SHA256SUMS.txt -Encoding ascii
-          Compress-Archive -Path dist/* -DestinationPath wifi-sound-windows-x64.zip -Force
 
       - name: Upload Windows x64 bundle
         uses: actions/upload-artifact@v4
         with:
           name: wifi-sound-windows-x64
-          path: wifi-sound-windows-x64.zip
+          path: dist/wifi-sound.exe
           if-no-files-found: error
           retention-days: 30
 
-      - name: Attach executable and bundle to release
-        if: github.event_name == 'release'
+      - name: Publish single EXE download
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
-          files: |
-            dist/wifi-sound.exe
-            wifi-sound-windows-x64.zip
+          tag_name: latest
+          name: WiFi Sound latest
+          make_latest: true
+          prerelease: true
+          files: dist/wifi-sound.exe
