@@ -9,7 +9,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, SampleRate, Stream};
 use flexaudio::{open, SourceKind, StreamConfig};
 use futures_util::{SinkExt, StreamExt};
-use rcgen::{BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, KeyPair};
+use rcgen::{BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, KeyPair, KeyUsagePurpose};
 use std::{
     collections::VecDeque,
     net::{IpAddr, SocketAddr},
@@ -105,6 +105,13 @@ fn load_or_create_certificate(ip: IpAddr) -> Result<(Vec<u8>, Vec<u8>), Box<dyn 
     // The same certificate is installed as a user CA on Android, allowing Chrome
     // to trust the local HTTPS origin and expose getUserMedia microphone access.
     params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    // This certificate is both the locally trusted root and the HTTPS endpoint.
+    // Include digitalSignature so TLS 1.3 can use the key for the server handshake.
+    params.key_usages = vec![
+        KeyUsagePurpose::DigitalSignature,
+        KeyUsagePurpose::KeyCertSign,
+        KeyUsagePurpose::CrlSign,
+    ];
     params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
     let key_pair = KeyPair::generate()?;
     let certificate = params.self_signed(&key_pair)?;
