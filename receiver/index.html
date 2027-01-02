@@ -219,7 +219,7 @@ cameraButton.addEventListener('click',async()=>{
     }});
     cameraVideo.srcObject=cameraStream;
     await cameraVideo.play();
-    cameraSocket=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/camera-ws');
+    cameraSocket=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/camera-ws?view=1');
     cameraSocket.binaryType='arraybuffer';
     cameraSocket.onopen=()=>{
       setCameraStatus('Camera is streaming to PC',true);
