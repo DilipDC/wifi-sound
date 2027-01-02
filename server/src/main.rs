@@ -42,7 +42,7 @@ struct AppState {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    if std::env::args().any(|arg| arg == "--uninstall") { desktop::uninstall_app()?; return Ok(()); }
+    if std::env::args().any(|arg| arg == "--uninstall") { desktop::uninstall_app().map_err(std::io::Error::other)?; return Ok(()); }
     let ip = local_ip_address::local_ip()
         .unwrap_or(IpAddr::from([127, 0, 0, 1]));
     let (certificate_pem, private_key_pem) = load_or_create_certificate(ip)?;
