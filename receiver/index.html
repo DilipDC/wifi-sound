@@ -18,21 +18,28 @@ h1{font-size:28px;margin:20px 0 5px}
 .dot.on{background:#3ddc97;box-shadow:0 0 12px #3ddc97}
 button{width:100%;border:0;border-radius:14px;padding:16px;background:#3478f6;color:white;font-weight:700;font-size:16px;margin:22px 0 18px}
 button:disabled{opacity:.65}
+.mic-button{background:#16865b;margin-top:10px}
 .label{display:flex;justify-content:space-between;color:#c4d0e3;font-size:14px}
 input{width:100%;accent-color:#5790ff;margin:15px 0}
 .note{font-size:12px;color:#8fa0bb;line-height:1.6;margin-top:20px}
+.section-title{font-size:14px;font-weight:700;color:#d9e4f5;margin-top:24px}
 </style>
 </head>
 <body>
 <main class="card">
   <div class="logo">♫</div>
   <h1>WiFi Sound</h1>
-  <p class="sub">Your PC audio. On your phone.</p>
+  <p class="sub">PC audio and phone microphone over Wi-Fi.</p>
   <div class="status"><span class="dot" id="dot"></span><span id="status">Not connected</span></div>
-  <button id="connect">Connect &amp; play</button>
+  <button id="connect">Connect &amp; play PC audio</button>
   <div class="label"><span>Phone volume</span><strong id="volumeValue">80%</strong></div>
   <input id="volume" type="range" min="0" max="100" value="80" aria-label="Phone volume">
-  <p class="note">Both devices must be on the same private Wi-Fi network. Keep this tab open while listening. Audio is streamed locally from your PC.</p>
+
+  <div class="section-title">Use phone as PC microphone</div>
+  <div class="status"><span class="dot" id="micDot"></span><span id="micStatus">Microphone stopped</span></div>
+  <button class="mic-button" id="micButton">Start phone microphone</button>
+  <p class="note">For Windows microphone input, install VB-Audio Virtual Cable on the PC. Then choose “CABLE Output” as the microphone in Windows or your app. Allow microphone access on your phone. Chrome requires this page to be opened over HTTPS for microphone access.</p>
+  <p class="note">Both devices must be on the same private Wi-Fi network. PC audio playback above remains independent from the microphone feature.</p>
 </main>
 <script>
 let ws=null,ctx=null,nextStart=0,gain=null;
@@ -50,8 +57,8 @@ button.addEventListener('click',async()=>{
     gain=ctx.createGain();gain.gain.value=Number(slider.value)/100;gain.connect(ctx.destination);
     ws=new WebSocket('ws://'+location.host+'/ws');ws.binaryType='arraybuffer';
     button.disabled=true;setStatus('Connecting…');
-    ws.onopen=()=>{setStatus('Connected · receiving PC audio',true);button.textContent='Disconnect';button.disabled=false;nextStart=ctx.currentTime+0.08};
-    ws.onclose=()=>{setStatus('Disconnected');button.textContent='Connect & play';button.disabled=false;nextStart=0};
+    ws.onopen=()=>{setStatus('Connected · receiving PC audio',true);button.textContent='Disconnect PC audio';button.disabled=false;nextStart=ctx.currentTime+0.08};
+    ws.onclose=()=>{setStatus('Disconnected');button.textContent='Connect & play PC audio';button.disabled=false;nextStart=0};
     ws.onerror=()=>{setStatus('Connection error');button.disabled=false};
     ws.onmessage=(event)=>{
       if(!(event.data instanceof ArrayBuffer)||!ctx||!gain)return;
@@ -66,6 +73,58 @@ button.addEventListener('click',async()=>{
       source.start(start);nextStart=start+buffer.duration;
     };
   }catch(error){setStatus('Audio error: '+error.message);button.disabled=false}
+});
+
+let micSocket=null,micStream=null,micContext=null,micProcessor=null,micSource=null;
+const micButton=document.getElementById('micButton');
+const micStatus=document.getElementById('micStatus');
+const micDot=document.getElementById('micDot');
+function setMicStatus(message,active=false){micStatus.textContent=message;micDot.classList.toggle('on',active)}
+async function stopPhoneMic(){
+  if(micProcessor){micProcessor.disconnect();micProcessor.onaudioprocess=null;micProcessor=null}
+  if(micSource){micSource.disconnect();micSource=null}
+  if(micSocket){micSocket.close();micSocket=null}
+  if(micStream){micStream.getTracks().forEach(track=>track.stop());micStream=null}
+  if(micContext){await micContext.close();micContext=null}
+  micButton.textContent='Start phone microphone';
+  setMicStatus('Microphone stopped');
+}
+micButton.addEventListener('click',async()=>{
+  if(micStream){await stopPhoneMic();return}
+  if(!window.isSecureContext||!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){
+    setMicStatus('Microphone needs a trusted HTTPS connection');
+    return;
+  }
+  micButton.disabled=true;
+  try{
+    micStream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:false,noiseSuppression:false,autoGainControl:false},video:false});
+    micContext=new (window.AudioContext||window.webkitAudioContext)({sampleRate:48000});
+    await micContext.resume();
+    micSource=micContext.createMediaStreamSource(micStream);
+    micProcessor=micContext.createScriptProcessor(2048,1,1);
+    const mute=micContext.createGain();mute.gain.value=0;
+    micSource.connect(micProcessor);micProcessor.connect(mute);mute.connect(micContext.destination);
+    micSocket=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/mic-ws');
+    micSocket.binaryType='arraybuffer';
+    micSocket.onopen=()=>{
+      setMicStatus('Phone microphone is streaming to PC',true);
+      micButton.textContent='Stop phone microphone';
+      micButton.disabled=false;
+    };
+    micSocket.onclose=()=>{
+      if(micStream){setMicStatus('Microphone connection closed');stopPhoneMic()}
+    };
+    micSocket.onerror=()=>setMicStatus('Microphone connection error');
+    micProcessor.onaudioprocess=(event)=>{
+      if(!micSocket||micSocket.readyState!==WebSocket.OPEN)return;
+      const input=event.inputBuffer.getChannelData(0);
+      micSocket.send(input.slice().buffer);
+    };
+    micStream.getAudioTracks()[0].addEventListener('ended',()=>stopPhoneMic());
+  }catch(error){
+    setMicStatus('Microphone error: '+error.message);
+    await stopPhoneMic();
+  }finally{micButton.disabled=false}
 });
 </script>
 </body>
