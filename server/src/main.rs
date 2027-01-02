@@ -48,6 +48,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     start_capture(audio_tx.clone());
     let _mic_stream = start_virtual_microphone(mic_queue.clone());
 
+    // Select VB-CABLE as the Windows default recording endpoint so applications
+    // that use the system default microphone receive the phone audio.
+    set_default_windows_microphone();
+
     let state = AppState {
         audio_tx,
         mic_queue,
@@ -136,6 +140,42 @@ async fn certificate_download(
         ],
         state.certificate_pem.as_ref().clone(),
     )
+}
+
+
+#[cfg(windows)]
+fn set_default_windows_microphone() {
+    use std::process::Command;
+    let script = include_str!("../set-default-microphone.ps1");
+    let path = std::env::temp_dir().join(format!(
+        "wifi-sound-set-default-mic-{}.ps1",
+        std::process::id()
+    ));
+    if let Err(error) = std::fs::write(&path, script) {
+        eprintln!("Could not prepare automatic microphone selection: {error}");
+        return;
+    }
+    let result = Command::new("powershell.exe")
+        .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
+        .arg(&path)
+        .output();
+    let _ = std::fs::remove_file(&path);
+    match result {
+        Ok(output) if output.status.success() => {
+            println!("{}", String::from_utf8_lossy(&output.stdout).trim());
+        }
+        Ok(output) => {
+            eprintln!("Automatic Windows microphone selection failed.");
+            eprintln!("{}", String::from_utf8_lossy(&output.stderr).trim());
+            eprintln!("Phone audio still routes to VB-CABLE; select CABLE Output manually if needed.");
+        }
+        Err(error) => eprintln!("Could not start PowerShell for microphone selection: {error}"),
+    }
+}
+
+#[cfg(not(windows))]
+fn set_default_windows_microphone() {
+    eprintln!("Automatic default-microphone selection is supported on Windows only.");
 }
 
 fn start_virtual_microphone(queue: MicQueue) -> Option<Stream> {
