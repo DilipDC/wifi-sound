@@ -32,7 +32,7 @@
 1. Start `wifi-sound.exe` on the Windows PC.
 2. Open the printed HTTPS address on Android and install/trust the local certificate if Chrome requests it.
 3. Scroll to **Use phone as a wireless camera**, choose front/back camera, resolution and frame rate, then tap **Start phone camera**.
-4. On the PC, open the printed `https://PC-IP:8766/?camera=viewer` address to see the live stream.
+4. On the PC, open the printed `http://PC-IP:8765/?camera=viewer` address to see the live stream.
 
 **Important:** this release provides a live browser preview, not a Windows system webcam device. Zoom, Google Meet and other apps cannot select it as a camera yet. A proper Windows virtual-camera driver needs a signed and tested driver package; this build does not silently install an unsigned driver. Camera streaming is currently JPEG over WebSocket, so actual frame rate and latency depend on the phone and Wi-Fi.
 
