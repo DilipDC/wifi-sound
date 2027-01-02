@@ -68,7 +68,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!();
     println!("  WiFi Sound is running");
     println!("  HTTPS website (microphone): {https_url}");
-    println!("  First install the phone trust certificate:");
+    println!("  First install the phone trust certificate (repeat if the PC Wi-Fi IP changes):");
     println!("  http://{ip}:{HTTP_PORT}/wifi-sound-cert.crt");
     println!("  On Android: Settings > Security > Encryption & credentials > Install a certificate > CA certificate.");
     println!("  Then open the HTTPS website and allow microphone access.");
@@ -92,8 +92,10 @@ fn load_or_create_certificate(ip: IpAddr) -> Result<(Vec<u8>, Vec<u8>), Box<dyn 
         .unwrap_or(std::env::current_dir()?);
     let cert_path = base.join("wifi-sound-cert.crt");
     let key_path = base.join("wifi-sound-key.pem");
+    let ip_path = base.join("wifi-sound-ip.txt");
+    let saved_ip = std::fs::read_to_string(&ip_path).unwrap_or_default();
 
-    if cert_path.exists() && key_path.exists() {
+    if cert_path.exists() && key_path.exists() && saved_ip.trim() == ip.to_string() {
         return Ok((std::fs::read(cert_path)?, std::fs::read(key_path)?));
     }
 
@@ -120,6 +122,7 @@ fn load_or_create_certificate(ip: IpAddr) -> Result<(Vec<u8>, Vec<u8>), Box<dyn 
 
     std::fs::write(&cert_path, &certificate_pem)?;
     std::fs::write(&key_path, &private_key_pem)?;
+    std::fs::write(&ip_path, ip.to_string())?;
     Ok((certificate_pem, private_key_pem))
 }
 
