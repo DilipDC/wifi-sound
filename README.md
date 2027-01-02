@@ -10,12 +10,12 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/DilipDC/wifi-sound/actions/runs/53136619338"><strong>⬇ Download Windows x64 build</strong></a>
+  <a href="https://github.com/DilipDC/wifi-sound/releases/tag/latest"><strong>⬇ Download Windows x64 build</strong></a>
   ·
   <a href="https://github.com/DilipDC/wifi-sound/issues">Report a problem</a>
 </p>
 
-> **Early alpha:** this is the first working command-line build. The compact desktop interface, QR pairing, tray controls and background mode are planned next. Please expect bugs and test only on a trusted private Wi-Fi network.
+> **Early alpha:** the Windows build is being converted into a compact desktop application and single-file installer. The current build is still an early version; do not treat the webcam browser preview as a system camera device.
 
 ## ✨ Current features
 
