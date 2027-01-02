@@ -128,7 +128,7 @@ fn install_current_exe() -> Result<(), String> {
     Ok(())
 }
 #[cfg(windows)]
-fn uninstall_app() -> Result<(), String> {
+pub fn uninstall_app() -> Result<(), String> {
     use std::{env, process::Command, thread, time::Duration};
     let exe=env::current_exe().map_err(|e|e.to_string())?;
     let root=exe.parent().ok_or("Invalid install path")?.to_string_lossy().to_string();
