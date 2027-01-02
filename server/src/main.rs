@@ -105,7 +105,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let http_app = app.clone();
     tokio::spawn(async move { if let Err(error) = axum::serve(http_listener, http_app).await { eprintln!("HTTP server stopped: {error}"); } });
     tokio::spawn(async move { if let Err(error) = axum_server::bind_rustls(https_addr, tls_config).serve(app.into_make_service()).await { eprintln!("HTTPS server stopped: {error}"); } });
-    let installed = std::env::current_exe().ok().map(|p| p.to_string_lossy().to_lowercase().contains("\\programs\\wifi sound")).unwrap_or(false);
+    let installed = desktop::is_installed();
     let options = eframe::NativeOptions { viewport: eframe::egui::ViewportBuilder::default().with_inner_size([660.0, 560.0]).with_min_inner_size([600.0, 520.0]).with_title("WiFi Sound"), ..Default::default() };
     eframe::run_native("WiFi Sound", options, Box::new(move |_cc| Ok(Box::new(desktop::DesktopApp::new(ip.to_string(), https_url, audio_enabled, mic_enabled, camera_enabled, installed)))))?;
     Ok(())
