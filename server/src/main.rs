@@ -1,5 +1,5 @@
 use axum::{
-    extract::ws::{Message, WebSocket, WebSocketUpgrade},
+    extract::{ws::{Message, WebSocket, WebSocketUpgrade}, Query},
     response::{Html, IntoResponse},
     routing::get,
     Router,
@@ -11,7 +11,7 @@ use flexaudio::{open, SourceKind, StreamConfig};
 use futures_util::{SinkExt, StreamExt};
 use rcgen::{BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, KeyPair, KeyUsagePurpose};
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     net::{IpAddr, SocketAddr},
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -387,39 +387,43 @@ async fn handle_microphone_socket(mut socket: WebSocket, queue: MicQueue) {
 
 async fn camera_websocket_handler(
     ws: WebSocketUpgrade,
+    Query(params): Query<HashMap<String, String>>,
     axum::extract::State(state): axum::extract::State<AppState>,
 ) -> impl axum::response::IntoResponse {
-    ws.on_upgrade(move |socket| handle_camera_socket(socket, state.camera_tx))
+    let viewer = params.get("view").map(String::as_str) == Some("1");
+    if viewer {
+        ws.on_upgrade(move |socket| handle_camera_viewer(socket, state.camera_tx.subscribe()))
+    } else {
+        ws.on_upgrade(move |socket| handle_camera_sender(socket, state.camera_tx))
+    }
 }
 
-async fn handle_camera_socket(mut socket: WebSocket, camera_tx: broadcast::Sender<Vec<u8>>) {
-    let mut camera_rx = camera_tx.subscribe();
+async fn handle_camera_sender(mut socket: WebSocket, camera_tx: broadcast::Sender<Vec<u8>>) {
+    while let Some(message) = socket.next().await {
+        match message {
+            Ok(Message::Binary(bytes)) => {
+                // Accept JPEG frames only; reject oversized payloads.
+                if bytes.len() <= 1_500_000 && bytes.starts_with(&[0xff, 0xd8]) {
+                    let _ = camera_tx.send(bytes.to_vec());
+                }
+            }
+            Ok(Message::Ping(data)) => {
+                if socket.send(Message::Pong(data)).await.is_err() { break; }
+            }
+            Ok(Message::Close(_)) | Err(_) => break,
+            _ => {}
+        }
+    }
+}
+
+async fn handle_camera_viewer(mut socket: WebSocket, mut camera_rx: broadcast::Receiver<Vec<u8>>) {
     loop {
-        tokio::select! {
-            incoming = socket.next() => {
-                match incoming {
-                    Some(Ok(Message::Binary(bytes))) => {
-                        // Accept JPEG frames only; reject oversized payloads.
-                        if bytes.len() <= 1_500_000 && bytes.starts_with(&[0xff, 0xd8]) {
-                            let _ = camera_tx.send(bytes.to_vec());
-                        }
-                    }
-                    Some(Ok(Message::Ping(data))) => {
-                        if socket.send(Message::Pong(data)).await.is_err() { break; }
-                    }
-                    Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
-                    _ => {}
-                }
+        match camera_rx.recv().await {
+            Ok(bytes) => {
+                if socket.send(Message::Binary(bytes.into())).await.is_err() { break; }
             }
-            packet = camera_rx.recv() => {
-                match packet {
-                    Ok(bytes) => {
-                        if socket.send(Message::Binary(bytes.into())).await.is_err() { break; }
-                    }
-                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                    Err(broadcast::error::RecvError::Closed) => break,
-                }
-            }
+            Err(broadcast::error::RecvError::Lagged(_)) => continue,
+            Err(broadcast::error::RecvError::Closed) => break,
         }
     }
 }
