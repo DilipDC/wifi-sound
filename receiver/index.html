@@ -23,6 +23,10 @@ button:disabled{opacity:.65}
 input{width:100%;accent-color:#5790ff;margin:15px 0}
 .note{font-size:12px;color:#8fa0bb;line-height:1.6;margin-top:20px}
 .section-title{font-size:14px;font-weight:700;color:#d9e4f5;margin-top:24px}
+video{width:100%;border-radius:14px;background:#080d16;margin-top:12px;transform:scaleX(-1)}
+.camera-row{display:flex;gap:8px;margin-top:12px}
+select{flex:1;min-width:0;border:1px solid #41516c;border-radius:10px;padding:12px;background:#111a2a;color:#fff}
+.camera-link{display:block;color:#8db5ff;font-size:13px;margin-top:12px;overflow-wrap:anywhere}
 </style>
 </head>
 <body>
@@ -46,7 +50,31 @@ input{width:100%;accent-color:#5790ff;margin:15px 0}
   <div class="status"><span class="dot" id="micDot"></span><span id="micStatus">Microphone stopped</span></div>
   <button class="mic-button" id="micButton">Start phone microphone</button>
   <p class="note">For Windows microphone input, install VB-Audio Virtual Cable on the PC. Then choose “CABLE Output” as the microphone in Windows or your app. On the secure website, tap Start phone microphone and allow Chrome microphone permission.</p>
-  <p class="note">Both devices must be on the same private Wi-Fi network. PC audio playback above remains independent from the microphone feature.</p>
+  <div class="section-title">Use phone as a wireless camera</div>
+  <div class="status"><span class="dot" id="cameraDot"></span><span id="cameraStatus">Camera stopped</span></div>
+  <div class="camera-row">
+    <select id="cameraFacing" aria-label="Camera">
+      <option value="environment">Back camera</option>
+      <option value="user">Front camera</option>
+    </select>
+    <select id="cameraQuality" aria-label="Video quality">
+      <option value="640x480">480p</option>
+      <option value="1280x720" selected>720p</option>
+      <option value="1920x1080">1080p</option>
+    </select>
+  </div>
+  <div class="camera-row">
+    <select id="cameraFps" aria-label="Frame rate">
+      <option value="15">15 FPS</option>
+      <option value="24" selected>24 FPS</option>
+      <option value="30">30 FPS</option>
+    </select>
+  </div>
+  <video id="localCamera" autoplay playsinline muted></video>
+  <button class="mic-button" id="cameraButton">Start phone camera</button>
+  <a class="camera-link" id="cameraViewerLink" target="_blank" rel="noopener">Open PC camera preview</a>
+  <p class="note">Open the preview link on your Windows PC. Keep both devices on the same Wi-Fi. This version streams a browser preview; it does not yet create a webcam device visible inside Zoom or Meet.</p>
+  <p class="note">Both devices must be on the same private Wi-Fi network. PC audio playback above remains independent from the microphone and camera features.</p>
 </main>
 <script>
 let ws=null,ctx=null,nextStart=0,gain=null;
@@ -140,6 +168,89 @@ micButton.addEventListener('click',async()=>{
     await stopPhoneMic();
   }finally{micButton.disabled=false}
 });
+
+let cameraStream=null,cameraSocket=null,cameraTimer=null,cameraCanvas=null,cameraContext=null;
+const cameraButton=document.getElementById('cameraButton');
+const cameraVideo=document.getElementById('localCamera');
+const cameraStatus=document.getElementById('cameraStatus');
+const cameraDot=document.getElementById('cameraDot');
+const viewerMode=new URLSearchParams(location.search).get('camera')==='viewer';
+document.getElementById('cameraViewerLink').href=location.origin+location.pathname+'?camera=viewer';
+function setCameraStatus(message,active=false){cameraStatus.textContent=message;cameraDot.classList.toggle('on',active)}
+function cameraDimensions(){
+  const [w,h]=document.getElementById('cameraQuality').value.split('x').map(Number);
+  return {width:{ideal:w},height:{ideal:h},frameRate:{ideal:Number(document.getElementById('cameraFps').value),max:30}};
+}
+async function stopCamera(){
+  if(cameraTimer){clearInterval(cameraTimer);cameraTimer=null}
+  if(cameraSocket){cameraSocket.close();cameraSocket=null}
+  if(cameraStream){cameraStream.getTracks().forEach(t=>t.stop());cameraStream=null}
+  cameraVideo.srcObject=null;
+  cameraButton.textContent='Start phone camera';
+  setCameraStatus('Camera stopped');
+}
+function startCameraFrameLoop(){
+  const fps=Number(document.getElementById('cameraFps').value);
+  cameraCanvas=document.createElement('canvas');
+  cameraContext=cameraCanvas.getContext('2d',{alpha:false});
+  cameraTimer=setInterval(()=>{
+    if(!cameraSocket||cameraSocket.readyState!==WebSocket.OPEN||!cameraStream)return;
+    const w=cameraVideo.videoWidth,h=cameraVideo.videoHeight;
+    if(!w||!h)return;
+    if(cameraCanvas.width!==w||cameraCanvas.height!==h){cameraCanvas.width=w;cameraCanvas.height=h}
+    cameraContext.drawImage(cameraVideo,0,0,w,h);
+    cameraCanvas.toBlob(async blob=>{
+      if(blob&&cameraSocket&&cameraSocket.readyState===WebSocket.OPEN&&blob.size<=1500000){
+        try{cameraSocket.send(await blob.arrayBuffer())}catch(_){}
+      }
+    },'image/jpeg',0.72);
+  },Math.max(33,Math.round(1000/fps)));
+}
+cameraButton.addEventListener('click',async()=>{
+  if(cameraStream){await stopCamera();return}
+  if(!window.isSecureContext||!navigator.mediaDevices?.getUserMedia){
+    setCameraStatus('Open the HTTPS address and trust its certificate first');return;
+  }
+  cameraButton.disabled=true;
+  try{
+    cameraStream=await navigator.mediaDevices.getUserMedia({audio:false,video:{
+      facingMode:{ideal:document.getElementById('cameraFacing').value},
+      ...cameraDimensions()
+    }});
+    cameraVideo.srcObject=cameraStream;
+    await cameraVideo.play();
+    cameraSocket=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/camera-ws');
+    cameraSocket.binaryType='arraybuffer';
+    cameraSocket.onopen=()=>{
+      setCameraStatus('Camera is streaming to PC',true);
+      cameraButton.textContent='Stop phone camera';
+      startCameraFrameLoop();
+      cameraButton.disabled=false;
+    };
+    cameraSocket.onerror=()=>{setCameraStatus('Camera connection error');stopCamera()};
+    cameraSocket.onclose=()=>{if(cameraStream)stopCamera()};
+  }catch(error){
+    setCameraStatus('Camera error: '+error.message);
+    await stopCamera();
+  }finally{cameraButton.disabled=false}
+});
+if(viewerMode){
+  document.querySelector('.card').innerHTML='<div class="logo">◉</div><h1>WiFi Sound Camera</h1><p class="sub">Live phone camera preview</p><div class="status"><span class="dot" id="viewerDot"></span><span id="viewerStatus">Waiting for phone camera…</span></div><img id="remoteCamera" alt="Live phone camera" style="width:100%;border-radius:14px;background:#080d16;margin-top:16px;min-height:220px;object-fit:contain"><p class="note">Start the camera from the Android phone. Keep this page open.</p>';
+  const viewerSocket=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/camera-ws');
+  let lastUrl=null;
+  viewerSocket.binaryType='blob';
+  viewerSocket.onopen=()=>document.getElementById('viewerStatus').textContent='Connected · waiting for frames';
+  viewerSocket.onmessage=e=>{
+    const url=URL.createObjectURL(e.data);
+    const img=document.getElementById('remoteCamera');
+    img.onload=()=>{if(lastUrl)URL.revokeObjectURL(lastUrl);lastUrl=url};
+    img.src=url;
+    document.getElementById('viewerDot').classList.add('on');
+    document.getElementById('viewerStatus').textContent='Receiving live camera video';
+  };
+  viewerSocket.onclose=()=>document.getElementById('viewerStatus').textContent='Camera connection closed';
+}
+
 </script>
 </body>
 </html>
