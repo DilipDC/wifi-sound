@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <strong>Stream Windows PC audio to your Android phone over your own Wi-Fi.</strong><br>
+  <strong>Stream Windows PC audio to Android, and stream an Android camera preview back to Windows over your own Wi-Fi.</strong><br>
   No Android APK. No cloud audio upload. Just your local network.
 </p>
 
@@ -25,6 +25,16 @@
 - Local-network streaming on port 8765.
 - No account, telemetry, cloud service or external audio upload.
 - Windows x64 executable built automatically by GitHub Actions.
+- Android front/rear camera streaming to a live Windows browser preview (480p/720p/1080p target, 15/24/30 FPS target).
+
+## 📷 Use the phone as a camera preview
+
+1. Start `wifi-sound.exe` on the Windows PC.
+2. Open the printed HTTPS address on Android and install/trust the local certificate if Chrome requests it.
+3. Scroll to **Use phone as a wireless camera**, choose front/back camera, resolution and frame rate, then tap **Start phone camera**.
+4. On the PC, open the printed `https://PC-IP:8766/?camera=viewer` address to see the live stream.
+
+**Important:** this release provides a live browser preview, not a Windows system webcam device. Zoom, Google Meet and other apps cannot select it as a camera yet. A proper Windows virtual-camera driver needs a signed and tested driver package; this build does not silently install an unsigned driver. Camera streaming is currently JPEG over WebSocket, so actual frame rate and latency depend on the phone and Wi-Fi.
 
 ## ⬇ Download and run
 
@@ -69,6 +79,8 @@ The release binary is built with size optimization, link-time optimization and s
 - [ ] QR code for phone pairing
 - [ ] Connected-device list and disconnect controls
 - [ ] Optional run-in-background mode and Windows notification-area (tray) menu
+- [x] Android front/rear camera stream to Windows browser preview
+- [ ] Signed Windows virtual-camera driver for Zoom / Meet / OBS integration
 - [ ] Opus low-bitrate streaming
 - [ ] Pairing PIN / authentication
 - [ ] Measure RAM, CPU, latency and audio quality on real hardware
