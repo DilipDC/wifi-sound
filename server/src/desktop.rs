@@ -2,6 +2,15 @@ use eframe::egui;
 use qrcode::{Color, QrCode};
 use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 
+
+#[cfg(windows)]
+pub fn is_installed() -> bool {
+    use std::process::Command;
+    Command::new("reg").args(["query", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\WiFiSound"]).output().map(|o| o.status.success()).unwrap_or(false)
+}
+#[cfg(not(windows))]
+pub fn is_installed() -> bool { false }
+
 pub struct DesktopApp {
     ip: String,
     https_url: String,
