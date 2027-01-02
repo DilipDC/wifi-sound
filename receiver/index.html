@@ -30,6 +30,13 @@ input{width:100%;accent-color:#5790ff;margin:15px 0}
   <div class="logo">♫</div>
   <h1>WiFi Sound</h1>
   <p class="sub">PC audio and phone microphone over Wi-Fi.</p>
+  <div id="httpsSetup" class="status" style="display:none;display:flex;flex-direction:column;align-items:flex-start;gap:9px">
+    <strong>Enable phone microphone</strong>
+    <span>Install the Wi-Fi Sound certificate on your Android phone, then open the secure website.</span>
+    <a id="certLink" href="/wifi-sound-cert.crt" style="color:#8db5ff">1. Download trust certificate</a>
+    <span>Open the downloaded certificate and install it as a CA certificate in Android Settings → Security → Encryption &amp; credentials.</span>
+    <a id="httpsLink" href="#" style="color:#8db5ff">2. Open secure Wi-Fi Sound website</a>
+  </div>
   <div class="status"><span class="dot" id="dot"></span><span id="status">Not connected</span></div>
   <button id="connect">Connect &amp; play PC audio</button>
   <div class="label"><span>Phone volume</span><strong id="volumeValue">80%</strong></div>
@@ -38,11 +45,17 @@ input{width:100%;accent-color:#5790ff;margin:15px 0}
   <div class="section-title">Use phone as PC microphone</div>
   <div class="status"><span class="dot" id="micDot"></span><span id="micStatus">Microphone stopped</span></div>
   <button class="mic-button" id="micButton">Start phone microphone</button>
-  <p class="note">For Windows microphone input, install VB-Audio Virtual Cable on the PC. Then choose “CABLE Output” as the microphone in Windows or your app. Allow microphone access on your phone. Chrome requires this page to be opened over HTTPS for microphone access.</p>
+  <p class="note">For Windows microphone input, install VB-Audio Virtual Cable on the PC. Then choose “CABLE Output” as the microphone in Windows or your app. On the secure website, tap Start phone microphone and allow Chrome microphone permission.</p>
   <p class="note">Both devices must be on the same private Wi-Fi network. PC audio playback above remains independent from the microphone feature.</p>
 </main>
 <script>
 let ws=null,ctx=null,nextStart=0,gain=null;
+if(location.protocol!=='https:'){
+  const secureUrl='https://'+location.hostname+':8766/';
+  document.getElementById('httpsSetup').style.display='flex';
+  document.getElementById('certLink').href='http://'+location.hostname+':8765/wifi-sound-cert.crt';
+  document.getElementById('httpsLink').href=secureUrl;
+}
 const statusEl=document.getElementById('status');
 const dot=document.getElementById('dot');
 const button=document.getElementById('connect');
@@ -92,7 +105,8 @@ async function stopPhoneMic(){
 micButton.addEventListener('click',async()=>{
   if(micStream){await stopPhoneMic();return}
   if(!window.isSecureContext||!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){
-    setMicStatus('Microphone needs a trusted HTTPS connection');
+    setMicStatus('Open the HTTPS website and trust its certificate first');
+    document.getElementById('httpsSetup').style.display='flex';
     return;
   }
   micButton.disabled=true;
