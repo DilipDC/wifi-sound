@@ -82,7 +82,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("  Then open the HTTPS website and allow microphone access.");
     println!("  HTTP fallback (PC audio only): http://{ip}:{HTTP_PORT}");
     println!("  Phone microphone output: VB-CABLE (CABLE Input)");
-    println!("  Camera preview on PC: {https_url}?camera=viewer");
+    println!("  Camera preview on PC: http://{ip}:{HTTP_PORT}/?camera=viewer");
     println!("  Camera stream: open the same HTTPS address on Android and tap Start camera.");
     println!("  Note: camera preview is available in a browser; a signed Windows virtual-camera driver is not included.");
     println!("  Keep both devices on the same private Wi-Fi network.");
