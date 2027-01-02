@@ -30,6 +30,7 @@ struct AppState {
     audio_tx: broadcast::Sender<Vec<u8>>,
     mic_queue: MicQueue,
     certificate_pem: Arc<Vec<u8>>,
+    camera_tx: broadcast::Sender<Vec<u8>>,
 }
 
 #[tokio::main]
@@ -44,6 +45,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let (audio_tx, _) = broadcast::channel::<Vec<u8>>(12);
     let mic_queue = Arc::new(Mutex::new(VecDeque::<f32>::with_capacity(96_000)));
+    let (camera_tx, _) = broadcast::channel::<Vec<u8>>(4);
 
     start_capture(audio_tx.clone());
     let _mic_stream = start_virtual_microphone(mic_queue.clone());
@@ -56,11 +58,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         audio_tx,
         mic_queue,
         certificate_pem: Arc::new(certificate_pem.clone()),
+        camera_tx,
     };
     let app = Router::new()
         .route("/", get(receiver_page))
         .route("/ws", get(websocket_handler))
         .route("/mic-ws", get(microphone_websocket_handler))
+        .route("/camera-ws", get(camera_websocket_handler))
         .route("/wifi-sound-cert.crt", get(certificate_download))
         .with_state(state);
 
@@ -78,6 +82,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("  Then open the HTTPS website and allow microphone access.");
     println!("  HTTP fallback (PC audio only): http://{ip}:{HTTP_PORT}");
     println!("  Phone microphone output: VB-CABLE (CABLE Input)");
+    println!("  Camera preview on PC: {https_url}?camera=viewer");
+    println!("  Camera stream: open the same HTTPS address on Android and tap Start camera.");
+    println!("  Note: camera preview is available in a browser; a signed Windows virtual-camera driver is not included.");
     println!("  Keep both devices on the same private Wi-Fi network.");
     println!("  Press Ctrl+C to stop.");
     println!();
@@ -373,6 +380,46 @@ async fn handle_microphone_socket(mut socket: WebSocket, queue: MicQueue) {
             }
             Ok(Message::Close(_)) | Err(_) => break,
             _ => {}
+        }
+    }
+}
+
+
+async fn camera_websocket_handler(
+    ws: WebSocketUpgrade,
+    axum::extract::State(state): axum::extract::State<AppState>,
+) -> impl axum::response::IntoResponse {
+    ws.on_upgrade(move |socket| handle_camera_socket(socket, state.camera_tx))
+}
+
+async fn handle_camera_socket(mut socket: WebSocket, camera_tx: broadcast::Sender<Vec<u8>>) {
+    let mut camera_rx = camera_tx.subscribe();
+    loop {
+        tokio::select! {
+            incoming = socket.next() => {
+                match incoming {
+                    Some(Ok(Message::Binary(bytes))) => {
+                        // Accept JPEG frames only; reject oversized payloads.
+                        if bytes.len() <= 1_500_000 && bytes.starts_with(&[0xff, 0xd8]) {
+                            let _ = camera_tx.send(bytes.to_vec());
+                        }
+                    }
+                    Some(Ok(Message::Ping(data))) => {
+                        if socket.send(Message::Pong(data)).await.is_err() { break; }
+                    }
+                    Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                    _ => {}
+                }
+            }
+            packet = camera_rx.recv() => {
+                match packet {
+                    Ok(bytes) => {
+                        if socket.send(Message::Binary(bytes.into())).await.is_err() { break; }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
         }
     }
 }
