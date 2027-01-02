@@ -10,6 +10,8 @@ axum = { version = "0.8", features = ["ws"] }
 axum-server = { version = "0.7", features = ["tls-rustls"] }
 cpal = "0.15"
 flexaudio = "0.8.2"
+eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow"] }
+qrcode = "0.14"
 futures-util = "0.3"
 local-ip-address = "0.6"
 rcgen = "0.13"
