@@ -30,7 +30,7 @@ namespace WifiSoundAudio {
         [PreserveSig] int UnregisterEndpointNotificationCallback(IntPtr callback);
     }
 
-    [ComImport, Guid("0BD7A1BE-7A1A-44DB-8397-C0A2B3A2A1E8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    [ComImport, Guid("0BD7A1BE-7A1A-44DB-8397-C0A2B3A1E1E8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     interface IMMDeviceCollection {
         [PreserveSig] int GetCount(out uint count);
         [PreserveSig] int Item(uint index, out IMMDevice device);
