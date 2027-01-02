@@ -87,6 +87,7 @@ impl eframe::App for DesktopApp {
                 cols[1].label("PC address");
                 cols[1].label(egui::RichText::new(format!("{}:8766", self.ip)).monospace().strong());
                 cols[1].label("Phone page");
+                cols[1].hyperlink_to("Download Android trust certificate", format!("http://{}:8765/wifi-sound-cert.crt", self.ip));
                 cols[1].label(egui::RichText::new(&self.https_url).small());
                 cols[1].add_space(10.0);
                 cols[1].label("Camera preview on this PC:");
