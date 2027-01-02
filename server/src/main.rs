@@ -1,3 +1,5 @@
+#![windows_subsystem = "windows"]
+
 use axum::{
     extract::{ws::{Message, WebSocket, WebSocketUpgrade}, Query},
     response::{Html, IntoResponse},
@@ -40,6 +42,7 @@ struct AppState {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::args().any(|arg| arg == "--uninstall") { desktop::uninstall_app()?; return Ok(()); }
     let ip = local_ip_address::local_ip()
         .unwrap_or(IpAddr::from([127, 0, 0, 1]));
     let (certificate_pem, private_key_pem) = load_or_create_certificate(ip)?;
@@ -60,7 +63,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Select VB-CABLE as the Windows default recording endpoint so applications
     // that use the system default microphone receive the phone audio.
-    set_default_windows_microphone();
 
     let state = AppState {
         audio_tx,
