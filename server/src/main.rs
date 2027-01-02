@@ -1,23 +1,27 @@
 use axum::{
     extract::ws::{Message, WebSocket, WebSocketUpgrade},
-    response::Html,
+    response::{Html, IntoResponse},
     routing::get,
     Router,
 };
+use axum::http::header;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, SampleRate, Stream};
 use flexaudio::{open, SourceKind, StreamConfig};
 use futures_util::{SinkExt, StreamExt};
+use rcgen::{BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, KeyPair};
 use std::{
     collections::VecDeque,
-    net::SocketAddr,
+    net::{IpAddr, SocketAddr},
+    path::PathBuf,
     sync::{Arc, Mutex},
     thread,
     time::Duration,
 };
 use tokio::sync::broadcast;
 
-const PORT: u16 = 8765;
+const HTTP_PORT: u16 = 8765;
+const HTTPS_PORT: u16 = 8766;
 const RECEIVER_HTML: &str = include_str!("../../receiver/index.html");
 type MicQueue = Arc<Mutex<VecDeque<f32>>>;
 
@@ -25,39 +29,103 @@ type MicQueue = Arc<Mutex<VecDeque<f32>>>;
 struct AppState {
     audio_tx: broadcast::Sender<Vec<u8>>,
     mic_queue: MicQueue,
+    certificate_pem: Arc<Vec<u8>>,
 }
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let ip = local_ip_address::local_ip()
+        .unwrap_or(IpAddr::from([127, 0, 0, 1]));
+    let (certificate_pem, private_key_pem) = load_or_create_certificate(ip)?;
+    let tls_config = axum_server::tls_rustls::RustlsConfig::from_pem(
+        certificate_pem.clone(),
+        private_key_pem,
+    ).await?;
+
     let (audio_tx, _) = broadcast::channel::<Vec<u8>>(12);
     let mic_queue = Arc::new(Mutex::new(VecDeque::<f32>::with_capacity(96_000)));
 
     start_capture(audio_tx.clone());
     let _mic_stream = start_virtual_microphone(mic_queue.clone());
 
-    let state = AppState { audio_tx, mic_queue };
+    let state = AppState {
+        audio_tx,
+        mic_queue,
+        certificate_pem: Arc::new(certificate_pem.clone()),
+    };
     let app = Router::new()
         .route("/", get(receiver_page))
         .route("/ws", get(websocket_handler))
         .route("/mic-ws", get(microphone_websocket_handler))
+        .route("/wifi-sound-cert.crt", get(certificate_download))
         .with_state(state);
 
-    let address = SocketAddr::from(([0, 0, 0, 0], PORT));
-    let listener = tokio::net::TcpListener::bind(address).await?;
-    let ip = local_ip_address::local_ip()
-        .map(|ip| ip.to_string())
-        .unwrap_or_else(|_| "YOUR-PC-IP".to_string());
+    let http_addr = SocketAddr::from(([0, 0, 0, 0], HTTP_PORT));
+    let https_addr = SocketAddr::from(([0, 0, 0, 0], HTTPS_PORT));
+    let http_listener = tokio::net::TcpListener::bind(http_addr).await?;
+    let https_url = format!("https://{ip}:{HTTPS_PORT}");
 
     println!();
     println!("  WiFi Sound is running");
-    println!("  Open on your Android phone: http://{ip}:{PORT}");
+    println!("  HTTPS website (microphone): {https_url}");
+    println!("  First install the phone trust certificate:");
+    println!("  http://{ip}:{HTTP_PORT}/wifi-sound-cert.crt");
+    println!("  On Android: Settings > Security > Encryption & credentials > Install a certificate > CA certificate.");
+    println!("  Then open the HTTPS website and allow microphone access.");
+    println!("  HTTP fallback (PC audio only): http://{ip}:{HTTP_PORT}");
     println!("  Phone microphone output: VB-CABLE (CABLE Input)");
     println!("  Keep both devices on the same private Wi-Fi network.");
     println!("  Press Ctrl+C to stop.");
     println!();
 
-    axum::serve(listener, app).await?;
+    tokio::try_join!(
+        axum::serve(http_listener, app.clone()),
+        axum_server::bind_rustls(https_addr, tls_config).serve(app.into_make_service()),
+    )?;
     Ok(())
+}
+
+fn load_or_create_certificate(ip: IpAddr) -> Result<(Vec<u8>, Vec<u8>), Box<dyn std::error::Error>> {
+    let base = std::env::current_exe()?
+        .parent()
+        .map(PathBuf::from)
+        .unwrap_or(std::env::current_dir()?);
+    let cert_path = base.join("wifi-sound-cert.crt");
+    let key_path = base.join("wifi-sound-key.pem");
+
+    if cert_path.exists() && key_path.exists() {
+        return Ok((std::fs::read(cert_path)?, std::fs::read(key_path)?));
+    }
+
+    let mut params = CertificateParams::new(vec![
+        ip.to_string(),
+        "localhost".to_string(),
+        "127.0.0.1".to_string(),
+    ])?;
+    // The same certificate is installed as a user CA on Android, allowing Chrome
+    // to trust the local HTTPS origin and expose getUserMedia microphone access.
+    params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+    let key_pair = KeyPair::generate()?;
+    let certificate = params.self_signed(&key_pair)?;
+    let certificate_pem = certificate.pem().into_bytes();
+    let private_key_pem = key_pair.serialize_pem().into_bytes();
+
+    std::fs::write(&cert_path, &certificate_pem)?;
+    std::fs::write(&key_path, &private_key_pem)?;
+    Ok((certificate_pem, private_key_pem))
+}
+
+async fn certificate_download(
+    axum::extract::State(state): axum::extract::State<AppState>,
+) -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE, "application/x-x509-ca-cert"),
+            (header::CONTENT_DISPOSITION, "attachment; filename=wifi-sound-cert.crt"),
+        ],
+        state.certificate_pem.as_ref().clone(),
+    )
 }
 
 fn start_virtual_microphone(queue: MicQueue) -> Option<Stream> {
