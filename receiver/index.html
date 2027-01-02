@@ -219,7 +219,7 @@ cameraButton.addEventListener('click',async()=>{
     }});
     cameraVideo.srcObject=cameraStream;
     await cameraVideo.play();
-    cameraSocket=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/camera-ws?view=1');
+    cameraSocket=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/camera-ws');
     cameraSocket.binaryType='arraybuffer';
     cameraSocket.onopen=()=>{
       setCameraStatus('Camera is streaming to PC',true);
@@ -236,7 +236,7 @@ cameraButton.addEventListener('click',async()=>{
 });
 if(viewerMode){
   document.querySelector('.card').innerHTML='<div class="logo">◉</div><h1>WiFi Sound Camera</h1><p class="sub">Live phone camera preview</p><div class="status"><span class="dot" id="viewerDot"></span><span id="viewerStatus">Waiting for phone camera…</span></div><img id="remoteCamera" alt="Live phone camera" style="width:100%;border-radius:14px;background:#080d16;margin-top:16px;min-height:220px;object-fit:contain"><p class="note">Start the camera from the Android phone. Keep this page open.</p>';
-  const viewerSocket=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/camera-ws');
+  const viewerSocket=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/camera-ws?view=1');
   let lastUrl=null;
   viewerSocket.binaryType='blob';
   viewerSocket.onopen=()=>document.getElementById('viewerStatus').textContent='Connected · waiting for frames';
